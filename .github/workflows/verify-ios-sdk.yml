@@ -25,7 +25,7 @@ on:
 
 jobs:
   build-ios:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - name: Checkout beacon-ota
@@ -37,6 +37,19 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
+
+      - name: Select a Xcode version React Native 0.87+ supports (needs >= 16.1)
+        run: |
+          echo "Installed Xcode versions:"
+          ls -d /Applications/Xcode*.app
+          # Pick the highest-numbered Xcode_*.app available on the runner rather than assuming
+          # an exact patch version — GitHub updates these images regularly.
+          latest=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sed 's#.*/Xcode_##; s#\.app##' | sort -V | tail -1)
+          if [ -z "$latest" ]; then echo "No versioned Xcode_*.app found, keeping default"; else
+            echo "Selecting Xcode_$latest"
+            sudo xcode-select -s "/Applications/Xcode_$latest.app/Contents/Developer"
+          fi
+          xcodebuild -version
 
       - name: Toolchain versions (diagnostics)
         run: |
