@@ -1,0 +1,90 @@
+name: Verify iOS SDK build
+
+# Builds packages/sdk-react-native's iOS native module (Swift) for real, on a real Mac —
+# something no local sandbox in this project's development environment could do. Mirrors the
+# same rigor already applied to the Android side (see packages/sdk-react-native/README.md):
+# scaffold a throwaway bare RN app, link the SDK into it as a local dependency, `pod install`,
+# then build the whole app for the iOS Simulator so any Swift/Obj-C bridging mismatch,
+# missing-symbol, or Podspec error surfaces as a real compiler error instead of a guess.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/sdk-react-native/ios/**"
+      - "packages/sdk-react-native/**/*.podspec"
+      - "packages/sdk-react-native/package.json"
+      - "packages/sdk-react-native/react-native.config.cjs"
+      - "packages/sdk-react-native/src/NativeBeaconUpdater.ts"
+      - ".github/workflows/verify-ios-sdk.yml"
+  pull_request:
+    paths:
+      - "packages/sdk-react-native/ios/**"
+      - "packages/sdk-react-native/**/*.podspec"
+  workflow_dispatch: {}
+
+jobs:
+  build-ios:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - name: Checkout beacon-ota
+        uses: actions/checkout@v4
+        with:
+          path: beacon-ota
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Toolchain versions (diagnostics)
+        run: |
+          node -v
+          npm -v
+          pod --version
+          xcodebuild -version
+
+      - name: Scaffold a throwaway bare RN app to host the SDK for verification
+        working-directory: ${{ github.workspace }}
+        run: npx --yes @react-native-community/cli@latest init BeaconIOSVerify --skip-install --pm npm
+
+      - name: Install scaffold dependencies
+        working-directory: ${{ github.workspace }}/BeaconIOSVerify
+        run: npm install
+
+      - name: Link @beacon/sdk-react-native as a local dependency
+        working-directory: ${{ github.workspace }}/BeaconIOSVerify
+        run: npm install --save "file:${{ github.workspace }}/beacon-ota/packages/sdk-react-native"
+
+      - name: Sanity-check autolinking picked up the SDK
+        working-directory: ${{ github.workspace }}/BeaconIOSVerify
+        run: npx react-native config | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{const j=JSON.parse(d);const dep=j.dependencies['@beacon/sdk-react-native'];if(!dep||!dep.platforms.ios.podspecPath){console.error('SDK not detected by autolinking!');process.exit(1);}console.log('Autolinking OK:',JSON.stringify(dep.platforms.ios));})"
+
+      - name: pod install
+        working-directory: ${{ github.workspace }}/BeaconIOSVerify/ios
+        run: pod install --repo-update
+
+      - name: Build for iOS Simulator
+        working-directory: ${{ github.workspace }}/BeaconIOSVerify/ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace BeaconIOSVerify.xcworkspace \
+            -scheme BeaconIOSVerify \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: |
+            ${{ github.workspace }}/BeaconIOSVerify/ios/build
+            ${{ github.workspace }}/BeaconIOSVerify/ios/Pods/Pods.xcodeproj
+          if-no-files-found: ignore
+          retention-days: 7
