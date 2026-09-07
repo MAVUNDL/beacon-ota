@@ -1,0 +1,223 @@
+import { relations } from "drizzle-orm";
+import {
+  boolean,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+// See SPEC.md "Data model" — this file is the canonical, executable version of that section.
+
+export const platformEnum = pgEnum("platform", ["ios", "android", "both"]);
+export const userRoleEnum = pgEnum("user_role", ["owner", "admin", "member"]);
+export const releaseStatusEnum = pgEnum("release_status", [
+  "active",
+  "paused",
+  "rolled_back",
+  "disabled",
+]);
+export const deploymentEventTypeEnum = pgEnum("deployment_event_type", [
+  "check",
+  "download_start",
+  "download_complete",
+  "download_failed",
+  "apply_success",
+  "apply_fail",
+  "rollback_auto",
+  "rollback_manual",
+  "crash_detected",
+]);
+export const rolloutRuleTypeEnum = pgEnum("rollout_rule_type", [
+  "percentage",
+  "allowlist",
+  "custom_key",
+]);
+export const qaSessionStatusEnum = pgEnum("qa_session_status", ["pending", "passed", "failed"]);
+
+export const organizations = pgTable("organizations", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const users = pgTable(
+  "users",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    name: text("name").notNull(),
+    passwordHash: text("password_hash").notNull(),
+    role: userRoleEnum("role").notNull().default("member"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("users_email_unique_idx").on(table.email)],
+);
+
+export const apiKeys = pgTable("api_keys", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  keyPrefix: text("key_prefix").notNull(),
+  keyHash: text("key_hash").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+});
+
+export const apps = pgTable(
+  "apps",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    platform: platformEnum("platform").notNull(),
+    bundleId: text("bundle_id").notNull(),
+    signingPublicKey: text("signing_public_key"),
+    signingPrivateKeyEncrypted: text("signing_private_key_encrypted"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("apps_org_slug_unique_idx").on(table.orgId, table.slug)],
+);
+
+export const channels = pgTable(
+  "channels",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    appId: uuid("app_id")
+      .notNull()
+      .references(() => apps.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("channels_app_name_unique_idx").on(table.appId, table.name)],
+);
+
+export const releases = pgTable(
+  "releases",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    channelId: uuid("channel_id")
+      .notNull()
+      .references(() => channels.id, { onDelete: "cascade" }),
+    label: integer("label").notNull(),
+    targetAppVersion: text("target_app_version").notNull().default("*"),
+    bundleUrl: text("bundle_url").notNull(),
+    bundleHash: text("bundle_hash").notNull(),
+    bundleSize: integer("bundle_size").notNull(),
+    diffFromReleaseId: uuid("diff_from_release_id"),
+    diffUrl: text("diff_url"),
+    diffSize: integer("diff_size"),
+    signature: text("signature"),
+    isMandatory: boolean("is_mandatory").notNull().default(false),
+    rolloutPercentage: integer("rollout_percentage").notNull().default(0),
+    status: releaseStatusEnum("status").notNull().default("active"),
+    description: text("description"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    promotedAt: timestamp("promoted_at", { withTimezone: true }),
+  },
+  (table) => [uniqueIndex("releases_channel_label_unique_idx").on(table.channelId, table.label)],
+);
+
+export const devices = pgTable(
+  "devices",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    appId: uuid("app_id")
+      .notNull()
+      .references(() => apps.id, { onDelete: "cascade" }),
+    deviceId: text("device_id").notNull(),
+    platform: platformEnum("platform").notNull(),
+    appVersion: text("app_version").notNull(),
+    osVersion: text("os_version"),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    currentReleaseId: uuid("current_release_id"),
+  },
+  (table) => [uniqueIndex("devices_app_device_unique_idx").on(table.appId, table.deviceId)],
+);
+
+export const deploymentEvents = pgTable("deployment_events", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  releaseId: uuid("release_id")
+    .notNull()
+    .references(() => releases.id, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull(),
+  eventType: deploymentEventTypeEnum("event_type").notNull(),
+  metadata: jsonb("metadata").notNull().default({}),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const rolloutRules = pgTable("rollout_rules", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  releaseId: uuid("release_id")
+    .notNull()
+    .references(() => releases.id, { onDelete: "cascade" }),
+  ruleType: rolloutRuleTypeEnum("rule_type").notNull(),
+  config: jsonb("config").notNull().default({}),
+});
+
+export const qaTestSessions = pgTable("qa_test_sessions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  releaseId: uuid("release_id")
+    .notNull()
+    .references(() => releases.id, { onDelete: "cascade" }),
+  testerDeviceId: text("tester_device_id").notNull(),
+  status: qaSessionStatusEnum("status").notNull().default("pending"),
+  feedback: text("feedback"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ---------------------------------------------------------------------------
+// Relations (used for drizzle's relational query API — db.query.apps.findMany({ with: {...} }))
+// ---------------------------------------------------------------------------
+
+export const organizationsRelations = relations(organizations, ({ many }) => ({
+  users: many(users),
+  apiKeys: many(apiKeys),
+  apps: many(apps),
+}));
+
+export const appsRelations = relations(apps, ({ one, many }) => ({
+  org: one(organizations, { fields: [apps.orgId], references: [organizations.id] }),
+  channels: many(channels),
+  devices: many(devices),
+}));
+
+export const channelsRelations = relations(channels, ({ one, many }) => ({
+  app: one(apps, { fields: [channels.appId], references: [apps.id] }),
+  releases: many(releases),
+}));
+
+export const releasesRelations = relations(releases, ({ one, many }) => ({
+  channel: one(channels, { fields: [releases.channelId], references: [channels.id] }),
+  diffFrom: one(releases, { fields: [releases.diffFromReleaseId], references: [releases.id] }),
+  events: many(deploymentEvents),
+  rolloutRules: many(rolloutRules),
+  qaTestSessions: many(qaTestSessions),
+}));
+
+export const devicesRelations = relations(devices, ({ one }) => ({
+  app: one(apps, { fields: [devices.appId], references: [apps.id] }),
+  currentRelease: one(releases, {
+    fields: [devices.currentReleaseId],
+    references: [releases.id],
+  }),
+}));
+
+export const deploymentEventsRelations = relations(deploymentEvents, ({ one }) => ({
+  release: one(releases, { fields: [deploymentEvents.releaseId], references: [releases.id] }),
+}));

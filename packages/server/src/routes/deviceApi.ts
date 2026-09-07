@@ -1,0 +1,136 @@
+import { Hono } from "hono";
+import { zValidator } from "@hono/zod-validator";
+import { and, eq } from "drizzle-orm";
+import { db, devices, releases, deploymentEvents } from "@beacon/db";
+import { CheckForUpdateRequestSchema, ReportStatusRequestSchema } from "@beacon/shared";
+import { assignRollout, matchesRange, shouldAutoRollback } from "@beacon/core";
+
+/**
+ * The two endpoints the RN SDK actually calls at runtime (packages/sdk-react-native). Auth is
+ * `X-Beacon-Key` (see requireApiKey in ../auth.ts), not the dashboard's JWT.
+ */
+export const deviceApiRoutes = new Hono();
+
+deviceApiRoutes.post("/check-for-update", zValidator("json", CheckForUpdateRequestSchema), async (c) => {
+  const orgId = c.get("orgId");
+  const body = c.req.valid("json");
+
+  const app = await db.query.apps.findFirst({
+    where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, body.appId), eqFn(t.orgId, orgId)),
+  });
+  if (!app) return c.json({ error: "App not found" }, 404);
+
+  const channel = await db.query.channels.findFirst({
+    where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.appId, app.id), eqFn(t.name, body.channel)),
+  });
+  if (!channel) return c.json({ updateAvailable: false, release: null });
+
+  await db
+    .insert(devices)
+    .values({
+      appId: app.id,
+      deviceId: body.deviceId,
+      platform: body.platform,
+      appVersion: body.currentVersion,
+      osVersion: body.osVersion ?? null,
+    })
+    .onConflictDoUpdate({
+      target: [devices.appId, devices.deviceId],
+      set: { appVersion: body.currentVersion, osVersion: body.osVersion ?? null, lastSeenAt: new Date() },
+    });
+
+  const candidates = await db.query.releases.findMany({
+    where: (t, { eq: eqFn }) => eqFn(t.channelId, channel.id),
+    orderBy: (t, { desc: descFn }) => descFn(t.label),
+  });
+
+  let chosen: (typeof candidates)[number] | null = null;
+  for (const release of candidates) {
+    if (release.label <= body.currentLabel) break; // releases are ordered desc by label; nothing older can help
+    if (release.status !== "active") continue;
+    if (!matchesRange(body.currentVersion, release.targetAppVersion)) continue;
+    if (!assignRollout(body.deviceId, release.id, release.rolloutPercentage)) continue;
+    chosen = release;
+    break;
+  }
+
+  if (!chosen) return c.json({ updateAvailable: false, release: null });
+
+  await db.insert(deploymentEvents).values({
+    releaseId: chosen.id,
+    deviceId: body.deviceId,
+    eventType: "check",
+    metadata: { currentLabel: body.currentLabel, currentVersion: body.currentVersion },
+  });
+
+  // Only serve the diff if this device's current release is exactly the diff's base release —
+  // otherwise it doesn't have the right bytes to patch against, so fall back to the full bundle.
+  const useDiff = chosen.diffFromReleaseId !== null && chosen.diffUrl !== null && chosen.diffSize !== null
+    ? candidates.find((r) => r.id === chosen!.diffFromReleaseId)?.label === body.currentLabel
+    : false;
+
+  return c.json({
+    updateAvailable: true,
+    release: {
+      id: chosen.id,
+      label: chosen.label,
+      downloadUrl: useDiff ? chosen.diffUrl! : chosen.bundleUrl,
+      isDiff: useDiff,
+      hash: chosen.bundleHash,
+      signature: chosen.signature,
+      isMandatory: chosen.isMandatory,
+      size: useDiff ? chosen.diffSize! : chosen.bundleSize,
+    },
+  });
+});
+
+deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSchema), async (c) => {
+  const orgId = c.get("orgId");
+  const body = c.req.valid("json");
+
+  const app = await db.query.apps.findFirst({
+    where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, body.appId), eqFn(t.orgId, orgId)),
+  });
+  if (!app) return c.json({ error: "App not found" }, 404);
+
+  await db.insert(deploymentEvents).values({
+    releaseId: body.releaseId,
+    deviceId: body.deviceId,
+    eventType: body.event,
+    metadata: body.metadata ?? {},
+  });
+
+  if (body.event === "apply_success") {
+    await db
+      .update(devices)
+      .set({ currentReleaseId: body.releaseId, lastSeenAt: new Date() })
+      .where(and(eq(devices.appId, app.id), eq(devices.deviceId, body.deviceId)));
+  }
+
+  if (body.event === "crash_detected") {
+    // Crash-aware auto-rollback: re-evaluate this release's crash rate on every crash report and
+    // pull the ripcord server-side the moment it crosses threshold — see @beacon/core/autoRollback.ts.
+    const release = await db.query.releases.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, body.releaseId) });
+    if (release && release.status === "active") {
+      const recentEvents = await db.query.deploymentEvents.findMany({
+        where: (t, { eq: eqFn }) => eqFn(t.releaseId, body.releaseId),
+        columns: { eventType: true, createdAt: true },
+      });
+      const verdict = shouldAutoRollback(recentEvents);
+      if (verdict.shouldRollback) {
+        await db
+          .update(releases)
+          .set({ status: "rolled_back", rolloutPercentage: 0 })
+          .where(and(eq(releases.id, body.releaseId), eq(releases.status, "active")));
+        await db.insert(deploymentEvents).values({
+          releaseId: body.releaseId,
+          deviceId: "__server__",
+          eventType: "rollback_auto",
+          metadata: { reason: "crash_rate_threshold", ...verdict },
+        });
+      }
+    }
+  }
+
+  return c.json({ ok: true });
+});

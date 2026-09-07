@@ -1,0 +1,46 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { zValidator } from "@hono/zod-validator";
+import { db, users } from "@beacon/db";
+import { hashPassword } from "../auth.js";
+
+export const orgsRoutes = new Hono();
+
+orgsRoutes.get("/me", async (c) => {
+  const orgId = c.get("orgId");
+  const org = await db.query.organizations.findFirst({ where: (t, { eq }) => eq(t.id, orgId) });
+  if (!org) return c.json({ error: "Not found" }, 404);
+
+  const members = await db.query.users.findMany({
+    where: (t, { eq }) => eq(t.orgId, orgId),
+    columns: { id: true, name: true, email: true, role: true, createdAt: true },
+  });
+
+  return c.json({ org, members });
+});
+
+const InviteMemberSchema = z.object({
+  name: z.string().min(1),
+  email: z.string().email(),
+  password: z.string().min(8),
+  role: z.enum(["admin", "member"]).default("member"),
+});
+
+orgsRoutes.post("/me/members", zValidator("json", InviteMemberSchema), async (c) => {
+  const orgId = c.get("orgId");
+  const session = c.get("session");
+  if (session.role !== "owner" && session.role !== "admin") {
+    return c.json({ error: "Only owners and admins can add members" }, 403);
+  }
+
+  const body = c.req.valid("json");
+  const existing = await db.query.users.findFirst({ where: (t, { eq }) => eq(t.email, body.email) });
+  if (existing) return c.json({ error: "A user with that email already exists" }, 409);
+
+  const [member] = await db
+    .insert(users)
+    .values({ orgId, name: body.name, email: body.email, passwordHash: hashPassword(body.password), role: body.role })
+    .returning({ id: users.id, name: users.name, email: users.email, role: users.role, createdAt: users.createdAt });
+
+  return c.json({ member }, 201);
+});

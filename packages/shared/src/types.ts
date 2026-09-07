@@ -1,0 +1,220 @@
+import { z } from "zod";
+
+/**
+ * Single source of truth for cross-package shapes (see SPEC.md). `packages/db` derives its
+ * drizzle schema from these same enums/names, `packages/server` validates request bodies
+ * against these zod schemas, and `packages/cli` / `apps/dashboard` / `sdk-react-native`
+ * import the inferred TS types instead of redeclaring them.
+ */
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+export const PlatformEnum = z.enum(["ios", "android", "both"]);
+export type Platform = z.infer<typeof PlatformEnum>;
+
+export const UserRoleEnum = z.enum(["owner", "admin", "member"]);
+export type UserRole = z.infer<typeof UserRoleEnum>;
+
+export const ReleaseStatusEnum = z.enum([
+  "active",
+  "paused",
+  "rolled_back",
+  "disabled",
+]);
+export type ReleaseStatus = z.infer<typeof ReleaseStatusEnum>;
+
+export const DeploymentEventTypeEnum = z.enum([
+  "check",
+  "download_start",
+  "download_complete",
+  "download_failed",
+  "apply_success",
+  "apply_fail",
+  "rollback_auto",
+  "rollback_manual",
+  "crash_detected",
+]);
+export type DeploymentEventType = z.infer<typeof DeploymentEventTypeEnum>;
+
+export const RolloutRuleTypeEnum = z.enum(["percentage", "allowlist", "custom_key"]);
+export type RolloutRuleType = z.infer<typeof RolloutRuleTypeEnum>;
+
+export const InstallModeEnum = z.enum(["immediate", "on_next_restart", "on_next_resume"]);
+export type InstallMode = z.infer<typeof InstallModeEnum>;
+
+export const QaSessionStatusEnum = z.enum(["pending", "passed", "failed"]);
+export type QaSessionStatus = z.infer<typeof QaSessionStatusEnum>;
+
+// ---------------------------------------------------------------------------
+// Entities
+// ---------------------------------------------------------------------------
+
+export const OrganizationSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string().min(1),
+  slug: z.string().min(1),
+  createdAt: z.coerce.date(),
+});
+export type Organization = z.infer<typeof OrganizationSchema>;
+
+export const UserSchema = z.object({
+  id: z.string().uuid(),
+  orgId: z.string().uuid(),
+  email: z.string().email(),
+  name: z.string().min(1),
+  role: UserRoleEnum,
+  createdAt: z.coerce.date(),
+});
+export type User = z.infer<typeof UserSchema>;
+
+export const ApiKeySchema = z.object({
+  id: z.string().uuid(),
+  orgId: z.string().uuid(),
+  name: z.string().min(1),
+  keyPrefix: z.string(),
+  createdAt: z.coerce.date(),
+  lastUsedAt: z.coerce.date().nullable(),
+  revokedAt: z.coerce.date().nullable(),
+});
+export type ApiKey = z.infer<typeof ApiKeySchema>;
+
+export const AppSchema = z.object({
+  id: z.string().uuid(),
+  orgId: z.string().uuid(),
+  name: z.string().min(1),
+  slug: z.string().min(1),
+  platform: PlatformEnum,
+  bundleId: z.string().min(1),
+  signingPublicKey: z.string().nullable(),
+  createdAt: z.coerce.date(),
+});
+export type App = z.infer<typeof AppSchema>;
+
+export const ChannelSchema = z.object({
+  id: z.string().uuid(),
+  appId: z.string().uuid(),
+  name: z.string().min(1),
+  createdAt: z.coerce.date(),
+});
+export type Channel = z.infer<typeof ChannelSchema>;
+
+export const ReleaseSchema = z.object({
+  id: z.string().uuid(),
+  channelId: z.string().uuid(),
+  label: z.number().int().positive(),
+  targetAppVersion: z.string().min(1), // semver range, e.g. ">=1.2.0 <2.0.0"
+  bundleUrl: z.string().url(),
+  bundleHash: z.string().length(64), // sha256 hex
+  bundleSize: z.number().int().nonnegative(),
+  diffFromReleaseId: z.string().uuid().nullable(),
+  diffUrl: z.string().url().nullable(),
+  diffSize: z.number().int().nonnegative().nullable(),
+  signature: z.string().nullable(),
+  isMandatory: z.boolean(),
+  rolloutPercentage: z.number().int().min(0).max(100),
+  status: ReleaseStatusEnum,
+  description: z.string().nullable(),
+  createdAt: z.coerce.date(),
+  promotedAt: z.coerce.date().nullable(),
+});
+export type Release = z.infer<typeof ReleaseSchema>;
+
+export const DeviceSchema = z.object({
+  id: z.string().uuid(),
+  appId: z.string().uuid(),
+  deviceId: z.string().min(1), // client-generated stable uuid
+  platform: PlatformEnum,
+  appVersion: z.string().min(1),
+  osVersion: z.string().nullable(),
+  firstSeenAt: z.coerce.date(),
+  lastSeenAt: z.coerce.date(),
+  currentReleaseId: z.string().uuid().nullable(),
+});
+export type Device = z.infer<typeof DeviceSchema>;
+
+export const DeploymentEventSchema = z.object({
+  id: z.string().uuid(),
+  releaseId: z.string().uuid(),
+  deviceId: z.string().min(1),
+  eventType: DeploymentEventTypeEnum,
+  metadata: z.record(z.unknown()).default({}),
+  createdAt: z.coerce.date(),
+});
+export type DeploymentEvent = z.infer<typeof DeploymentEventSchema>;
+
+export const RolloutRuleSchema = z.object({
+  id: z.string().uuid(),
+  releaseId: z.string().uuid(),
+  ruleType: RolloutRuleTypeEnum,
+  config: z.record(z.unknown()).default({}),
+});
+export type RolloutRule = z.infer<typeof RolloutRuleSchema>;
+
+export const QaTestSessionSchema = z.object({
+  id: z.string().uuid(),
+  releaseId: z.string().uuid(),
+  testerDeviceId: z.string().min(1),
+  status: QaSessionStatusEnum,
+  feedback: z.string().nullable(),
+  createdAt: z.coerce.date(),
+});
+export type QaTestSession = z.infer<typeof QaTestSessionSchema>;
+
+// ---------------------------------------------------------------------------
+// Device-facing API payloads
+// ---------------------------------------------------------------------------
+
+export const CheckForUpdateRequestSchema = z.object({
+  appId: z.string().uuid(),
+  channel: z.string().min(1),
+  currentVersion: z.string().min(1),
+  currentLabel: z.number().int().nonnegative().default(0),
+  deviceId: z.string().min(1),
+  platform: PlatformEnum,
+  osVersion: z.string().optional(),
+});
+export type CheckForUpdateRequest = z.infer<typeof CheckForUpdateRequestSchema>;
+
+export const CheckForUpdateResponseSchema = z.object({
+  updateAvailable: z.boolean(),
+  release: z
+    .object({
+      id: z.string().uuid(),
+      label: z.number().int(),
+      downloadUrl: z.string().url(),
+      isDiff: z.boolean(),
+      hash: z.string(),
+      signature: z.string().nullable(),
+      isMandatory: z.boolean(),
+      size: z.number().int(),
+    })
+    .nullable(),
+});
+export type CheckForUpdateResponse = z.infer<typeof CheckForUpdateResponseSchema>;
+
+export const ReportStatusRequestSchema = z.object({
+  appId: z.string().uuid(),
+  deviceId: z.string().min(1),
+  releaseId: z.string().uuid(),
+  event: DeploymentEventTypeEnum,
+  metadata: z.record(z.unknown()).optional(),
+});
+export type ReportStatusRequest = z.infer<typeof ReportStatusRequestSchema>;
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+/** Crash-aware auto-rollback defaults (packages/core/src/autoRollback.ts). */
+export const AUTO_ROLLBACK_DEFAULTS = {
+  /** Minimum number of `apply_success` reports before evaluating a release at all. */
+  minSampleSize: 10,
+  /** crash_detected / apply_success ratio within the observation window that triggers rollback. */
+  crashRateThreshold: 0.05,
+  /** Only crashes reported within this many ms of apply_success count toward the ratio. */
+  observationWindowMs: 5 * 60 * 1000,
+} as const;
+
+export const DEFAULT_ROLLOUT_PERCENTAGE = 10;

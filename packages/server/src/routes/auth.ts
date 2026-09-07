@@ -1,0 +1,61 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { zValidator } from "@hono/zod-validator";
+import { db, organizations, users } from "@beacon/db";
+import { hashPassword, signSession, verifyPassword } from "../auth.js";
+
+export const authRoutes = new Hono();
+
+const SignupSchema = z.object({
+  orgName: z.string().min(2),
+  name: z.string().min(1),
+  email: z.string().email(),
+  password: z.string().min(8),
+});
+
+authRoutes.post("/signup", zValidator("json", SignupSchema), async (c) => {
+  const { orgName, name, email, password } = c.req.valid("json");
+
+  const existing = await db.query.users.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.email, email) });
+  if (existing) return c.json({ error: "An account with that email already exists" }, 409);
+
+  const slug = orgName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)/g, "");
+
+  const [org] = await db.insert(organizations).values({ name: orgName, slug }).returning();
+  const [user] = await db
+    .insert(users)
+    .values({ orgId: org.id, name, email, passwordHash: hashPassword(password), role: "owner" })
+    .returning();
+
+  const token = await signSession({ userId: user.id, orgId: org.id, role: "owner" });
+  return c.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role }, org });
+});
+
+const LoginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+});
+
+authRoutes.post("/login", zValidator("json", LoginSchema), async (c) => {
+  const { email, password } = c.req.valid("json");
+
+  const user = await db.query.users.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.email, email) });
+  if (!user || !verifyPassword(password, user.passwordHash)) {
+    return c.json({ error: "Invalid email or password" }, 401);
+  }
+
+  const token = await signSession({ userId: user.id, orgId: user.orgId, role: user.role });
+  return c.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+});
+
+authRoutes.get("/me", async (c) => {
+  // Populated by requireSession in the parent app for any route under /api/v1 except these two.
+  const session = c.get("session");
+  if (!session) return c.json({ error: "Unauthorized" }, 401);
+  const user = await db.query.users.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, session.userId) });
+  if (!user) return c.json({ error: "Not found" }, 404);
+  return c.json({ id: user.id, name: user.name, email: user.email, role: user.role, orgId: user.orgId });
+});
