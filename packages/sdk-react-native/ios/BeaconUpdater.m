@@ -64,7 +64,14 @@ RCT_EXTERN_METHOD(clearPendingCrashReport:(RCTPromiseResolveBlock)resolve reject
 
 RCT_EXTERN_METHOD(addListener:(NSString *)eventName)
 
-RCT_EXTERN_METHOD(removeListeners:(double)count)
+// Must be `NSNumber *`, not a raw `double` — the Swift implementation's real (auto-bridged)
+// Objective-C signature takes `NSNumber *`, and RN's old-bridge argument marshaling builds its
+// NSInvocation from THIS declared type. A `double` here would encode the wrong argument size/type
+// for that invocation and misbehave at runtime even though nothing here fails to compile (found
+// by manually cross-checking every RCT_EXTERN_METHOD against BeaconUpdater.swift's real @objc
+// signatures — the Swift compiler has no way to catch a mismatch between this forward declaration
+// and the real implementation, since this file and BeaconUpdater.swift compile independently).
+RCT_EXTERN_METHOD(removeListeners:(nonnull NSNumber *)count)
 
 + (BOOL)requiresMainQueueSetup
 {

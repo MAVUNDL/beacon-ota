@@ -21,6 +21,13 @@
 //
 
 import Foundation
+// Brings RCTEventEmitter, RCTBridgeModule, RCTPromiseResolveBlock/RCTPromiseRejectBlock, etc.
+// into Swift scope. Works because React-Core's podspec sets `DEFINES_MODULE = YES`, which
+// CocoaPods/Xcode uses to auto-generate an Objective-C module map — confirmed via a real CI
+// build (GitHub Actions macOS runner) that this file does NOT compile without it: the compiler
+// reported "cannot find type 'RCTEventEmitter' in scope" and a cascade of related errors from
+// every `@objc`/RN-bridge-typed signature in this file until this import was added.
+import React
 
 // MARK: - Beacon Delta Format v1 (must mirror packages/core/src/delta.ts EXACTLY)
 
