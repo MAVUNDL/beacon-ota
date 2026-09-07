@@ -85,13 +85,19 @@ pnpm --filter @beacon/cli exec tsx src/index.ts deploy --app demo-app --channel 
   build against a scaffolded RN 0.87.1 project — it compiles clean (zero warnings) and produces a
   real `.aar`. That build caught and fixed two genuine bugs (a `"type": "module"` vs.
   `react-native.config.js` mismatch that silently broke autolinking, and a Windows
-  `local.properties` path-escaping gotcha) — see
-  [`packages/sdk-react-native/README.md`](./packages/sdk-react-native/README.md) for the full
-  account. Not yet run on an emulator/device, so the runtime download/patch/apply flow itself is
-  still unexercised.
-- The **iOS** native module (Swift) has not been compiled at all — Xcode only runs on macOS, and
-  this environment is Windows. Given what the Android build turned up, treat the Swift file with
-  the same suspicion until it gets an equivalent `pod install` + `xcodebuild` pass on a Mac.
+  `local.properties` path-escaping gotcha).
+- The **iOS** native module (Swift) now builds too — via
+  [`.github/workflows/verify-ios-sdk.yml`](./.github/workflows/verify-ios-sdk.yml), a GitHub
+  Actions job on a real macOS runner (no Mac was available locally to build this on directly). It
+  took four iterations to go green: an outdated default Xcode on the runner, a missing `import
+  React` that caused 48 cascading errors, three methods needing `override` because
+  `RCTEventEmitter` already implements them, and a parameter-type mismatch on `removeListeners`
+  that an *earlier* fix attempt itself guessed wrong before the real compiler error corrected it.
+  See [`packages/sdk-react-native/README.md`](./packages/sdk-react-native/README.md) for the full
+  account of both platforms' verification.
+- **What neither build covers, on either platform**: actually running on a simulator/emulator or
+  device — both checks prove the code compiles and links, not that the download → patch → apply
+  runtime flow works. iOS's Brotli decompression pod is also still not wired up (Android's is).
 - `packages/server` has unit tests for its DB-independent logic (password hashing, API keys) but
   no integration tests against a live Postgres yet — a good next step is `testcontainers` or a
   docker-compose-backed test suite.

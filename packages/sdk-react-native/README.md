@@ -52,29 +52,52 @@ This caught and fixed two real bugs the "specified but unbuilt" pass had missed:
   the actual download → decompress → patch-apply → commit runtime flow is still unexercised —
   only "does the Kotlin compile and link into a real RN app" is proven.
 
-**Still specified, but NOT built or run** (no macOS/Xcode/CocoaPods available in this environment):
-- `ios/BeaconUpdater.swift` + `ios/BeaconUpdater.m` — written to compile against the RN
-  native-module conventions and the exact method signatures `src/NativeBeaconUpdater.ts`
-  declares, but **never compiled**. The most likely real-world friction point:
-  `RCT_EXTERN_METHOD` selector strings must exactly match Swift's `@objc`-bridged signatures,
-  which is usually only verified with a real Xcode build (see the file's own header comment).
-  Given the two real bugs the Android build turned up above, treat this file with the same
-  suspicion until it gets an equivalent `pod install` + `xcodebuild` pass on a Mac.
-- The COPY/INSERT patch-replay loop in the Swift file mirrors
-  `packages/core/src/delta.ts#applyBundlePatch` byte-for-byte and IS real, working logic (not a
-  stub) — but "byte-for-byte on paper" and "verified byte-for-byte against a real patch produced
-  by `createBundleDiff`" are different claims; only the former is true here. The Android side of
-  this same loop compiles, but round-tripping it against `packages/core/src/delta.test.ts`'s
-  actual fixtures on a device/emulator is still outstanding for both platforms.
+**Verified — iOS native module** (real toolchain, via GitHub Actions macOS CI — no local Mac was
+available to build this on directly, so `.github/workflows/verify-ios-sdk.yml` does the same
+scaffold-and-link dance as the Android check above, but on a `macos-15` runner): the workflow
+scaffolds a throwaway bare RN app, links this package in, runs `pod install`, then a full
+`xcodebuild ... -sdk iphonesimulator build`. It took four iterations to go green, each catching a
+real, distinct bug:
+  1. The runner's default Xcode (15.4) was older than RN 0.87 requires (≥ 16.1) — fixed by
+     switching to `macos-15` and auto-selecting the newest available `Xcode_*.app`.
+  2. `BeaconUpdater.swift` subclasses `RCTEventEmitter` and uses `RCTPromiseResolveBlock`/
+     `RCTPromiseRejectBlock`, but only had `import Foundation` — never `import React`. This
+     produced 48 cascading "cannot find type in scope" errors from one missing import.
+  3. `constantsToExport`, `addListener`, and `removeListeners` all needed the `override` keyword
+     — `RCTEventEmitter` already implements all three itself, contrary to this file's original
+     (incorrect) comments claiming otherwise.
+  4. `removeListeners`'s parameter type: the real `RCTEventEmitter` superclass takes a C `double`,
+     not `NSNumber`. This is worth calling out specifically because an *earlier* pass at fixing
+     `BeaconUpdater.m`'s `RCT_EXTERN_METHOD` declaration guessed `NSNumber` was correct (a
+     plausible-sounding assumption that was never checked against the real header) — the eventual
+     real compiler error ("conflicts with method 'removeListeners' from superclass... with the
+     same Objective-C selector") is what proved that guess wrong and led to the actual fix
+     (`double`, with `override func removeListeners(_ count: Double)` calling `super`). This is
+     exactly the kind of mistake read-through review can introduce and only a real build catches.
+  With those four fixes: `BUILD SUCCEEDED` — see the workflow's run history in the repo's Actions
+  tab. **What this does NOT cover**: it builds the app, it does not run it — no simulator boot, no
+  actual download/decompress/patch-apply exercised. The Brotli pod dependency is also still not
+  wired up (see below) — the build succeeds because nothing in this CI check exercises
+  `applyDiffPatch`'s code path, only that everything compiles and links.
+
+**Still NOT built or run, either platform**:
 - Neither native file wires an actual "reload the app" mechanism for `installMode: "immediate"`/
   `"on_next_resume"` — both leave an explicit `TODO(project-specific)` comment at that exact spot,
   because the right choice (JS-only reload vs. full process relaunch) is a per-app decision
   `hot-updater`/CodePush/Expo Updates each make differently, and none of the options can be
   exercised without a real linked project.
+- The COPY/INSERT patch-replay loop in both native files mirrors
+  `packages/core/src/delta.ts#applyBundlePatch` byte-for-byte and IS real, working logic (not a
+  stub) — both now compile, but round-tripping either against
+  `packages/core/src/delta.test.ts`'s actual fixtures on a device/simulator is still outstanding.
+- Neither platform has actually run on a simulator/emulator or device — both CI checks build the
+  app, they don't launch it.
+- iOS's Brotli pod dependency is still commented out in the podspec (see "Native Brotli
+  dependency" below) — `applyDiffPatch` will throw at runtime on iOS until that's wired up.
 - `examples/react-native-app` has not been scaffolded into a real RN project or run on a
-  device/simulator — see that directory's own README honesty note. (A *separate*, throwaway
-  scaffold was used for the Android verification above; it wasn't this example app, and wasn't
-  kept in the repo.)
+  device/simulator — see that directory's own README honesty note. (*Separate*, throwaway
+  scaffolds were used for the Android/iOS verification above; neither was this example app, and
+  neither was kept in the repo — the iOS one is recreated fresh by CI on every run.)
 
 ## Install
 
@@ -299,7 +322,9 @@ This follows RN's TurboModule/New-Architecture codegen conventions (`Spec extend
 registered via `TurboModuleRegistry.getEnforcing`) so JS call sites work unchanged whether or not
 the New Architecture is enabled — see the native files' own header comments for exactly what a
 "pure" New Architecture Codegen build would additionally require (generating ObjC++/Java glue via
-`react-native-codegen`, which needs a real app/library build this sandbox does not have).
+`react-native-codegen`). The Android/iOS CI checks above verify the classic-bridge interop path
+this SDK actually uses; a full Codegen-generated-base-class build is a different path that
+hasn't been attempted here.
 
 ## Known gaps / suggested next steps
 
