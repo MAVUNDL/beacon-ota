@@ -48,9 +48,60 @@ This caught and fixed two real bugs the "specified but unbuilt" pass had missed:
   real `beacon_sdk-react-native-debug.aar` — zero errors, zero warnings from this module's own
   code (two trivial deprecation warnings were found and fixed: an `@Suppress` on
   `createNativeModules`'s deprecated-override, and a redundant `package=` attribute in
-  `AndroidManifest.xml`). **What this does NOT cover**: it was not run on an emulator/device, so
-  the actual download → decompress → patch-apply → commit runtime flow is still unexercised —
-  only "does the Kotlin compile and link into a real RN app" is proven.
+  `AndroidManifest.xml`).
+
+  **Update — this has now ALSO been run, live, on a real Android emulator** (Pixel 8 Pro, API
+  level shipped with Android Studio's current image), not just built. A small runtime smoke-test
+  app (`configure()`, `getCurrentVersion()`, `checkForUpdate()`, `notifyAppReady()`,
+  `flushPendingCrashReport()` — one button each) exercised the actual JS↔Kotlin bridge end to end:
+  - `configure()` — real success.
+  - `getCurrentVersion()` → native `getConstants()` → real data back: `{"label":0,"appVersion":"1.0"}`.
+  - `checkForUpdate()` → rejected with a **network-layer** error (no real Beacon server was
+    running) — this is the *expected* outcome and still proves something real: `checkForUpdate()`
+    resolves the device id via native `getOrCreateDeviceId()` before it ever touches the network,
+    so reaching a network error (not a bridge error) confirms that native call succeeded.
+  - `notifyAppReady()` → native `markBootSuccessful()` — real success.
+  - `flushPendingCrashReport()` → native `getPendingCrashReport()` — real success (correctly
+    reports nothing pending, since no crash-triggered auto-rollback has happened).
+
+  Getting this actually running (as opposed to just compiling) surfaced real integration issues
+  worth knowing about if you're linking this SDK into your own app the same way:
+  - **A locally-linked (`file:`/workspace) copy of this package must not be a symlink into a
+    Metro-bundled app's `node_modules`.** A plain `npm install file:../path/to/sdk-react-native`
+    symlinks it by default, and if that path lives inside a larger monorepo, Metro's file-map
+    crawler will follow the symlink and try to watch/crawl the *entire* monorepo (every sibling
+    package's `node_modules` included) — in one case this hung Metro's bundler indefinitely.
+    Copying the package in as a real directory (or publishing it as a normal npm dependency,
+    which never has this problem) avoids it entirely. **Also watch out**: a later unrelated
+    `npm install` in the same project can silently re-symlink an already-installed `file:`
+    dependency as a side effect of resolving the rest of your dependency tree — if a previously
+    working Metro setup mysteriously starts throwing `Cannot find module` again after installing
+    something unrelated, check whether your local package got re-symlinked.
+  - **`@beacon/shared`'s internal imports use explicit `.js` extensions** (e.g. `export * from
+    "./types.js"` — correct, required Node16/NodeNext-style ESM syntax for the Node-side packages
+    in this monorepo that also depend on it). Metro's default resolver doesn't apply the same
+    `.js`→`.ts` mapping Node's own NodeNext resolution does, so a consuming RN app needs a small
+    `metro.config.js` resolver tweak:
+    ```js
+    resolver: {
+      resolveRequest: (context, moduleName, platform) => {
+        if (moduleName.endsWith('.js')) {
+          try { return context.resolveRequest(context, moduleName.slice(0, -3), platform); }
+          catch (e) { /* fall through */ }
+        }
+        return context.resolveRequest(context, moduleName, platform);
+      },
+    },
+    ```
+  - **zod** (a real transitive dependency, via `@beacon/shared`) uses `export * as core from
+    "..."` syntax that RN's default Babel preset doesn't transform on its own. Add
+    `@babel/plugin-transform-export-namespace-from` (commonly already present as a transitive
+    dependency) to your `babel.config.js`'s `plugins`.
+
+  None of the three bullets above are bugs in this SDK's own code — they're integration realities
+  of consuming a small monorepo-internal package (with Node-side ESM conventions) from Metro,
+  documented here because they cost real debugging time to track down and the fixes are exactly
+  as shown above.
 
 **Verified — iOS native module** (real toolchain, via GitHub Actions macOS CI — no local Mac was
 available to build this on directly, so `.github/workflows/verify-ios-sdk.yml` does the same
@@ -80,7 +131,7 @@ real, distinct bug:
   wired up (see below) — the build succeeds because nothing in this CI check exercises
   `applyDiffPatch`'s code path, only that everything compiles and links.
 
-**Still NOT built or run, either platform**:
+**Still NOT built or run**:
 - Neither native file wires an actual "reload the app" mechanism for `installMode: "immediate"`/
   `"on_next_resume"` — both leave an explicit `TODO(project-specific)` comment at that exact spot,
   because the right choice (JS-only reload vs. full process relaunch) is a per-app decision
@@ -88,10 +139,12 @@ real, distinct bug:
   exercised without a real linked project.
 - The COPY/INSERT patch-replay loop in both native files mirrors
   `packages/core/src/delta.ts#applyBundlePatch` byte-for-byte and IS real, working logic (not a
-  stub) — both now compile, but round-tripping either against
-  `packages/core/src/delta.test.ts`'s actual fixtures on a device/simulator is still outstanding.
-- Neither platform has actually run on a simulator/emulator or device — both CI checks build the
-  app, they don't launch it.
+  stub) — Android's has compiled and the module's other methods have been exercised live (see
+  above), but round-tripping THIS specific method against `packages/core/src/delta.test.ts`'s
+  actual fixtures on-device — i.e. actually applying a real diff patch — is still outstanding on
+  both platforms, and requires a real Beacon server to serve one.
+- **iOS specifically** has only been build-verified (macOS CI), never run live — that still needs
+  a real Mac + simulator/device, which wasn't available for this pass either.
 - iOS's Brotli pod dependency is still commented out in the podspec (see "Native Brotli
   dependency" below) — `applyDiffPatch` will throw at runtime on iOS until that's wired up.
 - `examples/react-native-app` has not been scaffolded into a real RN project or run on a
