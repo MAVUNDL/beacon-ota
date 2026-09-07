@@ -1,0 +1,287 @@
+import { NativeEventEmitter, Platform } from "react-native";
+import type { EventSubscription } from "react-native";
+import type { Platform as BeaconPlatform, CheckForUpdateRequest, ReportStatusRequest } from "@beacon/shared";
+
+import BeaconUpdaterNative from "./NativeBeaconUpdater";
+import { checkForUpdate as apiCheckForUpdate, reportStatus as apiReportStatus } from "./api";
+import { verifyBundleSignature } from "./ed25519";
+import { base64ToBytes } from "./base64";
+import { AUTO_ROLLBACK_BOOT_ACK_DELAY_MS, NativeEvents } from "./constants";
+import type {
+  ApplyUpdateOptions,
+  BeaconUpdaterConfig,
+  CurrentVersionInfo,
+  DownloadedUpdate,
+  PendingCrashReport,
+  ProgressCallback,
+  UpdateInfo,
+} from "./types";
+
+/**
+ * Public API surface. A module-level singleton (`export const BeaconUpdater`) rather than a
+ * class hosts are expected to instantiate — matches the ergonomics of CodePush/Expo Updates:
+ * `import { BeaconUpdater } from "@beacon/sdk-react-native"; BeaconUpdater.configure(...)`.
+ * There is exactly one native update pipeline per app process, so a singleton is the honest
+ * shape rather than pretending multiple independent instances make sense.
+ */
+class BeaconUpdaterClient {
+  private config: BeaconUpdaterConfig | null = null;
+  private deviceIdPromise: Promise<string> | null = null;
+  private emitter: NativeEventEmitter | null = null;
+
+  /**
+   * Call once at app boot (e.g. top of `index.js`, before `AppRegistry.registerComponent`).
+   * Also kicks off (fire-and-forget) a check for a native-queued crash report from a previous
+   * auto-rollback — see `flushPendingCrashReport()`.
+   */
+  configure(config: BeaconUpdaterConfig): void {
+    this.config = config;
+    this.deviceIdPromise = null; // in case configure() is called again with a different override
+    void this.flushPendingCrashReport();
+  }
+
+  private ensureConfigured(): BeaconUpdaterConfig {
+    if (!this.config) {
+      throw new Error("BeaconUpdater: configure() must be called before any other BeaconUpdater method.");
+    }
+    return this.config;
+  }
+
+  private async resolveDeviceId(): Promise<string> {
+    const config = this.ensureConfigured();
+    if (!this.deviceIdPromise) {
+      // See README "Device id strategy": either the host injects `getDeviceId`, or we fall back
+      // to a native-generated-and-persisted UUID. Cached for the lifetime of this JS instance so
+      // repeated calls (checkForUpdate -> downloadUpdate -> applyUpdate all want it) don't each
+      // re-read native storage / re-invoke the host's own resolver.
+      this.deviceIdPromise = config.getDeviceId ? config.getDeviceId() : BeaconUpdaterNative.getOrCreateDeviceId();
+    }
+    return this.deviceIdPromise;
+  }
+
+  private getEmitter(): NativeEventEmitter {
+    if (!this.emitter) {
+      // NativeEventEmitter's constructor only requires `addListener`/`removeListeners` on the
+      // passed module, which the TurboModule `Spec` declares — cast bridges the (structurally
+      // compatible but nominally distinct) `TurboModule` and `NativeModule` types.
+      this.emitter = new NativeEventEmitter(
+        BeaconUpdaterNative as unknown as ConstructorParameters<typeof NativeEventEmitter>[0],
+      );
+    }
+    return this.emitter;
+  }
+
+  private log(message: string, meta?: Record<string, unknown>): void {
+    this.config?.onLogEvent?.(message, meta);
+  }
+
+  /** Reads the running bundle's label + the native app version — never makes a network call. */
+  getCurrentVersion(): CurrentVersionInfo {
+    const constants = BeaconUpdaterNative.getConstants();
+    return { label: constants.currentBundleLabel, appVersion: constants.appVersion };
+  }
+
+  /**
+   * POSTs `${apiUrl}/check-for-update` with the shape `CheckForUpdateRequestSchema` expects.
+   * Resolves `null` when the server says no update is available (`updateAvailable: false`) —
+   * never rejects for "no update", only for actual request failures (bad config, network error,
+   * non-2xx response, or a response that fails `CheckForUpdateResponseSchema` validation).
+   */
+  async checkForUpdate(): Promise<UpdateInfo | null> {
+    const config = this.ensureConfigured();
+    const deviceId = await this.resolveDeviceId();
+    const current = this.getCurrentVersion();
+    const platform: BeaconPlatform = config.platform ?? (Platform.OS === "ios" ? "ios" : "android");
+
+    const requestBody: CheckForUpdateRequest = {
+      appId: config.appId,
+      channel: config.channel,
+      currentVersion: current.appVersion,
+      currentLabel: current.label,
+      deviceId,
+      platform,
+      osVersion: typeof Platform.Version === "string" ? Platform.Version : String(Platform.Version),
+    };
+
+    const response = await apiCheckForUpdate({ apiUrl: config.apiUrl, apiKey: config.apiKey }, requestBody);
+    this.log("checkForUpdate", { updateAvailable: response.updateAvailable, label: response.release?.label });
+    return response.updateAvailable ? response.release : null;
+  }
+
+  /**
+   * Streams `update.downloadUrl` to a native temp file. `onProgress` (if given) fires for every
+   * `NativeEvents.DOWNLOAD_PROGRESS` event carrying this download's `requestId` — other
+   * concurrent downloads' events are filtered out. Reports `download_start` before the transfer
+   * begins and `download_complete`/`download_failed` after, per the SPEC's event contract; a
+   * failure to report status is logged, not thrown (see `reportStatusSafe`).
+   */
+  async downloadUpdate(update: UpdateInfo, onProgress?: ProgressCallback): Promise<DownloadedUpdate> {
+    const deviceId = await this.resolveDeviceId();
+    const requestId = generateRequestId();
+
+    let subscription: EventSubscription | null = null;
+    if (onProgress) {
+      subscription = this.getEmitter().addListener(
+        NativeEvents.DOWNLOAD_PROGRESS,
+        (event: { requestId: string; bytesWritten: number; contentLength: number }) => {
+          if (event.requestId !== requestId) return;
+          const fraction = event.contentLength > 0 ? event.bytesWritten / event.contentLength : -1;
+          onProgress({ bytesWritten: event.bytesWritten, contentLength: event.contentLength, fraction });
+        },
+      );
+    }
+
+    await this.reportStatusSafe({ deviceId, releaseId: update.id, event: "download_start" });
+
+    try {
+      const result = await BeaconUpdaterNative.downloadFile(update.downloadUrl, requestId);
+      await this.reportStatusSafe({
+        deviceId,
+        releaseId: update.id,
+        event: "download_complete",
+        metadata: { size: result.size },
+      });
+      return { update, localFilePath: result.path, downloadedSize: result.size };
+    } catch (err) {
+      await this.reportStatusSafe({
+        deviceId,
+        releaseId: update.id,
+        event: "download_failed",
+        metadata: { error: String(err) },
+      });
+      throw err;
+    } finally {
+      subscription?.remove();
+    }
+  }
+
+  /**
+   * Applies a downloaded update. Native reconstructs the full bundle (patching against the
+   * current bundle when `update.isDiff`) into a *staged* file; JS then verifies the Ed25519
+   * signature over those exact staged bytes before ever calling `commitStagedBundle`. Any
+   * failure — patch-apply error or signature mismatch — reports `apply_fail`, discards the
+   * staged file, and leaves the currently-active bundle untouched; the promise rejects so the
+   * host app can decide how to surface it (this SDK never silently swallows an apply failure).
+   */
+  async applyUpdate(downloaded: DownloadedUpdate, options: ApplyUpdateOptions): Promise<void> {
+    const config = this.ensureConfigured();
+    const deviceId = await this.resolveDeviceId();
+    const { update, localFilePath } = downloaded;
+
+    let staged: { stagedPath: string; size: number };
+    try {
+      staged = update.isDiff
+        ? await BeaconUpdaterNative.applyDiffPatch(localFilePath)
+        : await BeaconUpdaterNative.applyFullBundle(localFilePath);
+    } catch (err) {
+      await this.reportStatusSafe({
+        deviceId,
+        releaseId: update.id,
+        event: "apply_fail",
+        metadata: { stage: "patch_apply", error: String(err) },
+      });
+      throw err;
+    }
+
+    let verified = false;
+    try {
+      if (update.signature) {
+        const base64Bundle = await BeaconUpdaterNative.readStagedBundle(staged.stagedPath);
+        const bundleBytes = base64ToBytes(base64Bundle);
+        verified = verifyBundleSignature(config.publicKeyPem, bundleBytes, update.signature);
+      }
+    } catch (err) {
+      this.log("applyUpdate: signature verification threw", { error: String(err) });
+      verified = false;
+    }
+
+    if (!verified) {
+      await BeaconUpdaterNative.discardStagedBundle(staged.stagedPath).catch(() => undefined);
+      await this.reportStatusSafe({
+        deviceId,
+        releaseId: update.id,
+        event: "apply_fail",
+        metadata: { stage: "signature_verify" },
+      });
+      throw new Error(
+        `BeaconUpdater: signature verification failed for release ${update.id} (label ${update.label}) — ` +
+          "refusing to apply. The currently-active bundle is untouched.",
+      );
+    }
+
+    await BeaconUpdaterNative.commitStagedBundle(staged.stagedPath, update.id, update.label, options.installMode);
+    await this.reportStatusSafe({
+      deviceId,
+      releaseId: update.id,
+      event: "apply_success",
+      metadata: { installMode: options.installMode },
+    });
+  }
+
+  /**
+   * Call once, from the host app's root component (e.g. inside a `useEffect(() => {
+   * BeaconUpdater.notifyAppReady(); }, [])`), once it has mounted. Waits `bootAckDelayMs` (default
+   * `AUTO_ROLLBACK_BOOT_ACK_DELAY_MS`) and then tells native the boot was healthy, clearing the
+   * boot-failure counter that would otherwise eventually trigger an automatic rollback — see the
+   * README's "Crash-aware rollback contract".
+   */
+  async notifyAppReady(): Promise<void> {
+    const delay = this.config?.bootAckDelayMs ?? AUTO_ROLLBACK_BOOT_ACK_DELAY_MS;
+    await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    await BeaconUpdaterNative.markBootSuccessful();
+    this.log("notifyAppReady: boot marked successful");
+  }
+
+  /** Non-throwing wrapper — a failed status report must never break the calling flow. */
+  private async reportStatusSafe(body: Omit<ReportStatusRequest, "appId">): Promise<void> {
+    const config = this.ensureConfigured();
+    try {
+      await apiReportStatus({ apiUrl: config.apiUrl, apiKey: config.apiKey }, { appId: config.appId, ...body });
+    } catch (err) {
+      this.log("reportStatus failed", { event: body.event, error: String(err) });
+    }
+  }
+
+  /**
+   * Flushes a `crash_detected` report the native side queued after performing an automatic
+   * revert (see `NativeBeaconUpdater.ts#getPendingCrashReport`). Called once, fire-and-forget,
+   * from `configure()`. Safe to call again manually — e.g. from a `NetInfo` "back online"
+   * handler — since it is a no-op whenever nothing is queued, and never throws.
+   */
+  async flushPendingCrashReport(): Promise<void> {
+    const config = this.ensureConfigured();
+    let pending: PendingCrashReport | null;
+    try {
+      pending = await BeaconUpdaterNative.getPendingCrashReport();
+    } catch {
+      return;
+    }
+    if (!pending) return;
+
+    try {
+      const deviceId = await this.resolveDeviceId();
+      await apiReportStatus(
+        { apiUrl: config.apiUrl, apiKey: config.apiKey },
+        {
+          appId: config.appId,
+          deviceId,
+          releaseId: pending.releaseId,
+          event: "crash_detected",
+          metadata: { label: pending.label, occurredAt: pending.occurredAt },
+        },
+      );
+      await BeaconUpdaterNative.clearPendingCrashReport();
+    } catch (err) {
+      // Leave it queued for the next retry (next configure(), or a manual call) — never throw
+      // out of a fire-and-forget path.
+      this.log("flushPendingCrashReport: report-status failed, will retry later", { error: String(err) });
+    }
+  }
+}
+
+function generateRequestId(): string {
+  return `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export const BeaconUpdater = new BeaconUpdaterClient();
+export default BeaconUpdater;

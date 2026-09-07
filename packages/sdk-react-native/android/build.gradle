@@ -1,0 +1,74 @@
+// Gradle build file for the Android half of @beacon/sdk-react-native.
+//
+// HONESTY NOTE: this has NOT been run through a Gradle sync — no Android SDK/Gradle toolchain is
+// available in this sandbox. It follows the conventional shape of a React Native "community
+// module" library gradle file (matching what `react-native-builder-bob`/most third-party RN
+// modules generate), but treat it as specified-but-unverified along with the Kotlin sources.
+
+buildscript {
+    ext.safeExtGet = { prop, fallback ->
+        rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
+    }
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath "com.android.tools.build:gradle:8.1.1"
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.24"
+    }
+}
+
+apply plugin: "com.android.library"
+apply plugin: "kotlin-android"
+
+android {
+    namespace "com.beacon"
+    compileSdkVersion safeExtGet("compileSdkVersion", 34)
+
+    defaultConfig {
+        minSdkVersion safeExtGet("minSdkVersion", 23)
+        targetSdkVersion safeExtGet("targetSdkVersion", 34)
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs = ["src/main/java"]
+            manifest.srcFile "src/main/AndroidManifest.xml"
+        }
+    }
+}
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+dependencies {
+    // react-native itself, resolved via the host app's node_modules (standard RN autolinking
+    // pattern — the exact coordinate depends on the RN version's own publishing setup).
+    implementation "com.facebook.react:react-android"
+
+    // ---------------------------------------------------------------------------------------
+    // NOTE — native Brotli dependency (see BeaconUpdaterModule.kt's `BrotliDecoding` interface):
+    // decompressing a Beacon Delta Format v1 patch requires a Brotli decoder. Android has no
+    // built-in Brotli support, but (unlike iOS) there's a small, pure-Java/Kotlin-friendly,
+    // dependency-free-of-native-code option that just works via Gradle with zero NDK setup:
+    //
+    //   implementation "org.brotli:dec:0.1.2"
+    //
+    // That's Google's own reference decoder (`org.brotli.dec.BrotliInputStream`), published to
+    // Maven Central. Uncomment once this module is pulled into a real Gradle build; a Gradle sync
+    // could not be run in this sandbox to confirm resolution.
+    // ---------------------------------------------------------------------------------------
+    // implementation "org.brotli:dec:0.1.2"
+}

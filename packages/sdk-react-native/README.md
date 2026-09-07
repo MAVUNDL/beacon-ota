@@ -1,0 +1,285 @@
+# @beacon/sdk-react-native
+
+React Native client SDK for [Beacon](../../SPEC.md) — a self-hosted OTA update platform. Talks to
+the device-facing API in `packages/server/src/routes/deviceApi.ts`, applies binary-diff patches
+produced by `packages/core/src/delta.ts`, verifies Ed25519 signatures produced by
+`packages/core/src/signing.ts`, and implements crash-aware auto-rollback.
+
+Published (eventually) as e.g. `react-native-beacon-updater`; inside this monorepo it's
+`@beacon/sdk-react-native`.
+
+---
+
+## What's verified vs. what's specified-but-unbuilt (read this first)
+
+Being direct about the boundary of what could actually be run in the sandbox this was built in:
+
+**Verified** (this sandbox has Node + pnpm, no Xcode/Gradle/device):
+- The entire JS/TS public API (`src/*.ts`) type-checks cleanly: `pnpm --filter
+  @beacon/sdk-react-native exec tsc --noEmit` exits 0, against real `react-native` 0.76 type
+  definitions (installed as a devDependency purely for this check — see "Install" below for why
+  that's a devDependency, not a runtime one).
+- Every wire shape used (`CheckForUpdateRequest/Response`, `ReportStatusRequest`,
+  `DeploymentEventType`, `InstallMode`) is imported from `@beacon/shared`, not redeclared, so it
+  cannot drift from what `packages/server/src/routes/deviceApi.ts` actually accepts/returns.
+- The Ed25519 verification logic (`src/ed25519.ts`) uses `@noble/curves`, a real, installed,
+  pure-JS dependency — its API surface (`ed25519.verify(sig, msg, pub, opts)`) was confirmed
+  against the installed package's own `.d.ts`, not assumed from memory.
+- The pure-JS base64 codec (`src/base64.ts`) and the SPKI-PEM-to-raw-key parser
+  (`src/ed25519.ts#parseEd25519PublicKeyFromPem`) are plain, dependency-free logic — testable
+  with vitest the same way `packages/core` is, though no test file is included here (see
+  "Known gaps" below).
+
+**Specified, but NOT built or run** (no Xcode, no CocoaPods, no Android SDK, no Gradle, no
+physical/simulated device in this sandbox):
+- `ios/BeaconUpdater.swift` + `ios/BeaconUpdater.m` — written to compile against the RN
+  native-module conventions and the exact method signatures `src/NativeBeaconUpdater.ts`
+  declares, but **never compiled**. The most likely real-world friction point:
+  `RCT_EXTERN_METHOD` selector strings must exactly match Swift's `@objc`-bridged signatures,
+  which is usually only verified with a real Xcode build (see the file's own header comment).
+- `android/src/main/java/com/beacon/*.kt` — same caveat: written to the same contract, never run
+  through a Gradle sync. `BeaconUpdaterModule.kt` additionally will not compile *at all* until the
+  Brotli Gradle dependency (commented out in `android/build.gradle`) is uncommented — this is
+  called out explicitly in both files, it is not an oversight.
+- The COPY/INSERT patch-replay loop in both native files mirrors
+  `packages/core/src/delta.ts#applyBundlePatch` byte-for-byte and IS real, working logic (not a
+  stub) — but "byte-for-byte on paper" and "verified byte-for-byte against a real patch produced
+  by `createBundleDiff`" are different claims; only the former is true here. Before shipping,
+  round-trip this against `packages/core/src/delta.test.ts`'s fixtures on a real device/simulator.
+- Neither native file wires an actual "reload the app" mechanism for `installMode: "immediate"`/
+  `"on_next_resume"` — both leave an explicit `TODO(project-specific)` comment at that exact spot,
+  because the right choice (JS-only reload vs. full process relaunch) is a per-app decision
+  `hot-updater`/CodePush/Expo Updates each make differently, and none of the options can be
+  exercised without a real linked project.
+- `examples/react-native-app` has not been scaffolded into a real RN project or run on a
+  device/simulator — see that directory's own README honesty note.
+
+## Install
+
+```bash
+npm install @beacon/sdk-react-native
+# or: pnpm add / yarn add
+```
+
+Then, for the native side:
+
+```bash
+cd ios && pod install   # iOS — autolinking picks up ios/BeaconUpdater.podspec
+```
+
+Android autolinking (via `react-native.config.js`) should pick up
+`android/src/main/java/com/beacon/*` automatically on a modern RN CLI project — no manual
+`MainApplication.getPackages()` edit needed.
+
+**You must add a native Brotli decoder dependency before this SDK will actually work** — see
+"Native Brotli dependency" below. This is the one piece of native functionality this SDK cannot
+provide standalone (no pure-JS or platform-builtin equivalent exists on either OS).
+
+### Why is `react-native` a `devDependency` here, not just a `peerDependency`?
+
+`peerDependencies` (the correct runtime contract: your app supplies `react`/`react-native`) is
+what's declared for consumers. `react-native` is *additionally* a `devDependency` purely so this
+package's own `tsc --noEmit` check has real type definitions to resolve `TurboModuleRegistry`,
+`NativeEventEmitter`, etc. against, inside this monorepo's CI — same pattern most published RN
+library packages use (e.g. via `react-native-builder-bob` templates).
+
+## Native Brotli dependency (required — read before shipping)
+
+Beacon Delta Format v1 patches (`packages/core/src/delta.ts`) are brotli-compressed. Neither iOS
+nor Android ships a built-in Brotli decoder:
+
+- **iOS**: Apple's `Compression` framework supports LZFSE/LZ4/LZMA/zlib — **not** Brotli. Add a
+  Brotli pod, e.g. in `BeaconUpdater.podspec` (currently commented out):
+  ```ruby
+  s.dependency "brotli", "~> 1.1"
+  ```
+  then replace `BrotliNotLinkedDecoder` in `ios/BeaconUpdater.swift` with a real wrapper around
+  that pod's `BrotliDecoderDecompress` C API (a single-shot call — patches are already read fully
+  into memory before decompression, so no streaming API is needed).
+
+- **Android**: uncomment in `android/build.gradle`:
+  ```gradle
+  implementation "org.brotli:dec:0.1.2"
+  ```
+  `BeaconUpdaterModule.kt` already imports and calls `org.brotli.dec.BrotliInputStream` directly —
+  this is Google's own pure-Java reference decoder (no NDK/native-toolchain step required), so
+  uncommenting the dependency is the *only* remaining step on Android.
+
+Until this is wired up, `applyDiffPatch` will throw at runtime (iOS: a clear
+`BEACON_PATCH_APPLY_FAILED` rejection; Android: a compile error, since the import is
+unconditional). Apps that only ever use full-bundle updates (`isDiff: false` — see
+`deviceApi.ts`'s fallback behavior when a device isn't on the diff's exact base release) never
+hit this path, but should still wire it up before enabling diff patches server-side.
+
+## `configure()`
+
+Call once at app boot, before rendering (e.g. top of `index.js`):
+
+```ts
+import { BeaconUpdater } from "@beacon/sdk-react-native";
+
+BeaconUpdater.configure({
+  apiUrl: "https://ota.example.com/api/v1",
+  apiKey: "<device API key, from Beacon dashboard Settings -> API Keys>",
+  appId: "<apps.id, uuid>",
+  channel: "production",
+  publicKeyPem: `-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----`,
+});
+```
+
+See `BeaconUpdaterConfig` (`src/types.ts`) for every option, including `getDeviceId`,
+`bootAckDelayMs`, and `onLogEvent`.
+
+## Public API
+
+```ts
+BeaconUpdater.configure(config: BeaconUpdaterConfig): void
+BeaconUpdater.getCurrentVersion(): { label: number; appVersion: string }
+BeaconUpdater.checkForUpdate(): Promise<UpdateInfo | null>
+BeaconUpdater.downloadUpdate(update: UpdateInfo, onProgress?: (p: DownloadProgress) => void): Promise<DownloadedUpdate>
+BeaconUpdater.applyUpdate(downloaded: DownloadedUpdate, options: { installMode: InstallMode }): Promise<void>
+BeaconUpdater.notifyAppReady(): Promise<void>
+BeaconUpdater.flushPendingCrashReport(): Promise<void> // usually not called manually — see below
+```
+
+`UpdateInfo`, `DownloadedUpdate`, `DownloadProgress`, `InstallMode`, `CheckForUpdateRequest`/
+`Response`, `ReportStatusRequest`, `DeploymentEventType` are all exported from the package root —
+import types from `@beacon/sdk-react-native`, not `@beacon/shared`, unless you specifically need
+something this package doesn't re-export.
+
+### `checkForUpdate()`
+
+POSTs `${apiUrl}/check-for-update` with the exact shape `CheckForUpdateRequestSchema`
+(`@beacon/shared`) validates, using `getCurrentVersion()` for `currentVersion`/`currentLabel` and
+the resolved device id (see "Device id strategy"). Resolves `null` when
+`updateAvailable: false`; only rejects on an actual request failure.
+
+### `downloadUpdate(update, onProgress?)`
+
+Streams `update.downloadUrl` to a native temp file (never buffers the whole response through the
+JS bridge). Reports `download_start` before the transfer and `download_complete`/
+`download_failed` after, per the `DeploymentEventType` contract. `onProgress` fires with
+`{ bytesWritten, contentLength, fraction }` as native progress events arrive.
+
+### `applyUpdate(downloaded, { installMode })`
+
+1. Native reconstructs the full bundle — if `update.isDiff`, by applying the Beacon Delta Format
+   v1 patch against the currently-active bundle (`applyDiffPatch`); otherwise the downloaded file
+   already *is* the full bundle (`applyFullBundle`). Either way the result is **staged**, not yet
+   active.
+2. JS reads the staged bytes back (`readStagedBundle`) and verifies the Ed25519 signature over
+   them (`src/ed25519.ts`, via `@noble/curves`) against `publicKeyPem`. This matters because the
+   server signs the **full bundle**, never the diff (`packages/server/src/routes/releases.ts`:
+   `signBundle(privateKeyPem, newBundle)`) — verification only makes sense post-reconstruction.
+3. On success: `commitStagedBundle` swaps the staged file in, arms the boot-health flag (see
+   "Crash-aware rollback contract"), and handles `installMode`. Reports `apply_success`.
+4. On failure (patch-apply error OR signature mismatch): the staged file is discarded, the
+   previously-active bundle is **never touched**, `apply_fail` is reported, and the returned
+   promise rejects — this SDK never silently ignores a failed apply.
+
+### `getCurrentVersion()`
+
+Synchronous; reads `NativeBeaconUpdater.getConstants()`. `label: 0` means "still on the bundle
+shipped inside the app binary — no OTA update has ever been applied".
+
+## Device id strategy
+
+`checkForUpdate`/`downloadUpdate`/`applyUpdate` all need a stable per-device id
+(`CheckForUpdateRequestSchema.deviceId`). Two supported strategies — pick one:
+
+1. **Default: native-generated-and-persisted UUID.** If `BeaconUpdaterConfig.getDeviceId` is
+   omitted, the SDK calls `NativeBeaconUpdater.getOrCreateDeviceId()`, which generates a random
+   UUID on first call and persists it in native storage (iOS: a file under
+   `Application Support/BeaconUpdater/`; Android: `SharedPreferences`). Survives app restarts and
+   updates, **not** reinstalls (same tradeoff as any app-storage-backed id — e.g.
+   `expo-application`'s own device id has this same property).
+
+2. **Inject your own.** Pass `getDeviceId: () => Promise<string>` in `configure()` if your app
+   already persists a stable id (e.g. via `@react-native-async-storage/async-storage`, MMKV, or
+   an existing analytics SDK) and you'd rather reuse it than have Beacon maintain a second one.
+   `@beacon/sdk-react-native` deliberately does **not** depend on AsyncStorage itself (it isn't a
+   RN core package and pulling it in as a hard dependency would force every consumer to install
+   it even if they'd rather inject their own id) — this is why the choice is exposed as an
+   injection point rather than baked in one way.
+
+The resolved id is cached for the lifetime of the JS `BeaconUpdater` singleton after the first
+call (`checkForUpdate` -> `downloadUpdate` -> `applyUpdate` all reuse it without re-invoking
+native storage or your resolver each time).
+
+## Crash-aware rollback contract
+
+The mechanism: after `applyUpdate` commits a new bundle, native arms a **boot-health flag**
+recording the new release's `label`/`releaseId` and the *previous* bundle's path as the
+last-known-good fallback. Every cold launch while that flag is armed increments a
+**boot-attempt counter**; reaching `BOOT_FAILURE_THRESHOLD` (`src/constants.ts`, currently `2` —
+matching the CodePush/Expo Updates convention that a single failed boot could be a fluke, e.g. an
+OS-initiated background kill, so only the *second* consecutive failure trips the rollback)
+without the flag ever being cleared means native reverts to the last-known-good bundle and queues
+a `crash_detected` report.
+
+The flag is cleared by exactly one thing: **`BeaconUpdater.notifyAppReady()`**. Call it once,
+from your root component's mount effect, once your UI is confirmed interactive:
+
+```tsx
+function App() {
+  useEffect(() => {
+    void BeaconUpdater.notifyAppReady();
+  }, []);
+  return <YourApp />;
+}
+```
+
+`notifyAppReady()` waits `bootAckDelayMs` (default `AUTO_ROLLBACK_BOOT_ACK_DELAY_MS` = 3000ms,
+configurable in `configure()`) before acking, on purpose — a `useEffect` firing only proves JS
+*scheduled* the ack, not that the UI is actually healthy (a suspended promise chain or a render
+loop could still let the effect run once). The delay gives a newly-applied, subtly-broken bundle
+a real window to crash before being marked "safe" — the app must stay alive and keep this timer
+running for the full delay.
+
+**What "revert" means natively is only specified, not built** — see "What's verified" above.
+Conceptually: native copies the last-known-good bundle file back over the active bundle path and
+clears the boot-health flag, *before* JS gets a chance to run on that (fatal) launch — which is
+why the boot check has to happen from `AppDelegate`/`MainApplication.onCreate()` (see the
+`performBootCheck` TODOs in both native files), not from the native module's own lazy `init`.
+
+**Queue-and-flush when offline**: the native side persists the queued `crash_detected` report to
+disk (it may be reverting *because* JS never got to run at all, so it can't rely on JS to persist
+anything). `BeaconUpdater.configure()` calls `flushPendingCrashReport()` once, fire-and-forget,
+which peeks the queue (`getPendingCrashReport`), and only clears it (`clearPendingCrashReport`)
+after a successful `POST /report-status` — so a failed report (e.g. no network yet) is safely
+retried on the next `configure()` call (next app launch) or a manual `flushPendingCrashReport()`
+call (e.g. wired to a `NetInfo` "back online" listener, if your app uses one).
+
+## Native bridge contract (`src/NativeBeaconUpdater.ts`)
+
+Full method-by-method rationale lives in that file's doc comments. Summary of the design split:
+
+| Concern | Where | Why |
+|---|---|---|
+| HTTP download, streaming, progress | native | needs real file I/O + streaming; JS/bridge shouldn't buffer multi-MB responses |
+| Brotli decompress + COPY/INSERT patch replay | native | CPU-bound over multi-MB buffers; genuinely benefits from native perf |
+| Ed25519 signature verification | **JS** (`src/ed25519.ts`, `@noble/curves`) | cheap, single-shot, pure-computation — a native module adds ABI surface for no benefit; `@noble/curves` has zero native bindings so it runs unmodified under Hermes |
+| Device id persistence | native (or injected — see above) | needs to survive process restarts; native storage is the natural place absent an injected alternative |
+| Boot-health flag + crash-loop counter | native | must be evaluated at native app launch, before JS necessarily runs at all |
+
+This follows RN's TurboModule/New-Architecture codegen conventions (`Spec extends TurboModule`,
+registered via `TurboModuleRegistry.getEnforcing`) so JS call sites work unchanged whether or not
+the New Architecture is enabled — see the native files' own header comments for exactly what a
+"pure" New Architecture Codegen build would additionally require (generating ObjC++/Java glue via
+`react-native-codegen`, which needs a real app/library build this sandbox does not have).
+
+## Known gaps / suggested next steps
+
+- No test file ships alongside `src/base64.ts`/`src/ed25519.ts` — both are pure, dependency-free
+  logic and straightforward to unit test the way `packages/core/src/delta.test.ts` tests
+  `applyBundlePatch` (round-trip a real `createBundleDiff` output, sign a buffer with
+  `packages/core/src/signing.ts#signBundle`, and confirm `verifyBundleSignature` accepts it /
+  rejects a tampered copy).
+- The reload mechanism for `installMode: "immediate"`/`"on_next_resume"` is an open
+  `TODO(project-specific)` in both native files — pick one before shipping (see "What's verified"
+  above).
+- `getConstants()`'s `appVersion` reads `CFBundleShortVersionString`/`versionName` — if your app
+  also cares about the build number (`CFBundleVersion`/`versionCode`) for `targetAppVersion`
+  matching, that's a small, mechanical addition to both native files' `getConstants` and isn't
+  included here since `CheckForUpdateRequestSchema.currentVersion` only asks for the semver
+  version string.
