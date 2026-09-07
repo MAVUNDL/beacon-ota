@@ -276,10 +276,11 @@ class BeaconUpdater: RCTEventEmitter {
   // bridge (what this file implements) or to Codegen's generated constants accessor under a full
   // New Architecture build — in neither case is it a method you export yourself via
   // `RCT_EXTERN_METHOD`/`@ReactMethod` (see BeaconUpdater.m, which deliberately omits it).
-  // `RCTEventEmitter` does not itself implement `constantsToExport` (it's an optional
-  // `RCTBridgeModule` protocol requirement), so this is a plain `@objc` implementation, not an
-  // `override`.
-  @objc func constantsToExport() -> [AnyHashable: Any]! {
+  // CORRECTION (found via a real CI build — see this file's header comment): `RCTEventEmitter`
+  // DOES already declare/implement `constantsToExport` itself (returning nil by default), so this
+  // must be `override`, not a fresh `@objc` declaration as originally assumed from documentation
+  // alone.
+  @objc override func constantsToExport() -> [AnyHashable: Any]! {
     let metadata = readMetadata()
     return [
       "currentBundleLabel": metadata.currentBundleLabel,
@@ -494,13 +495,19 @@ class BeaconUpdater: RCTEventEmitter {
   }
 
   // MARK: - NativeEventEmitter plumbing (required by TurboModule Spec)
+  //
+  // CORRECTION (found via a real CI build): `RCTEventEmitter` already implements both of these
+  // with the exact selectors below — including `removeListeners:` taking a C `double`, not
+  // `NSNumber` as originally (wrongly) assumed here. Both must be `override` and call `super` to
+  // preserve RCTEventEmitter's real listener-count bookkeeping (used internally to gate whether
+  // `sendEvent` actually does anything) rather than silently no-op it.
 
-  @objc func addListener(_ eventName: String) {
-    // Handled by RCTEventEmitter's base implementation; present so the JS Spec's method exists.
+  @objc override func addListener(_ eventName: String) {
+    super.addListener(eventName)
   }
 
-  @objc func removeListeners(_ count: NSNumber) {
-    // Handled by RCTEventEmitter's base implementation.
+  @objc override func removeListeners(_ count: Double) {
+    super.removeListeners(count)
   }
 }
 
