@@ -81,11 +81,17 @@ pnpm --filter @beacon/cli exec tsx src/index.ts deploy --app demo-app --channel 
 
 ## Honest limitations
 
-- The RN SDK's native iOS (Swift) and Android (Kotlin) modules are carefully specified against
-  the exact wire format used by `packages/core`, but were never compiled or run on a device or
-  simulator in this environment — see
-  [`packages/sdk-react-native/README.md`](./packages/sdk-react-native/README.md) for exactly
-  what's verified vs. specified-but-unbuilt.
+- The RN SDK's **Android** native module (Kotlin) has been through a real, from-scratch Gradle
+  build against a scaffolded RN 0.87.1 project — it compiles clean (zero warnings) and produces a
+  real `.aar`. That build caught and fixed two genuine bugs (a `"type": "module"` vs.
+  `react-native.config.js` mismatch that silently broke autolinking, and a Windows
+  `local.properties` path-escaping gotcha) — see
+  [`packages/sdk-react-native/README.md`](./packages/sdk-react-native/README.md) for the full
+  account. Not yet run on an emulator/device, so the runtime download/patch/apply flow itself is
+  still unexercised.
+- The **iOS** native module (Swift) has not been compiled at all — Xcode only runs on macOS, and
+  this environment is Windows. Given what the Android build turned up, treat the Swift file with
+  the same suspicion until it gets an equivalent `pod install` + `xcodebuild` pass on a Mac.
 - `packages/server` has unit tests for its DB-independent logic (password hashing, API keys) but
   no integration tests against a live Postgres yet — a good next step is `testcontainers` or a
   docker-compose-backed test suite.

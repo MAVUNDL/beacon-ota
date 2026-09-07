@@ -1,3 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.beacon">
+<!-- namespace lives in build.gradle's `android.namespace "com.beacon"` — a `package` attribute
+     here is redundant and, on modern AGP, silently ignored with a build warning. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
 </manifest>

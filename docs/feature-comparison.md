@@ -42,7 +42,8 @@ staying open-source and self-hostable (nothing calls home).
 - SOC 2 / formal compliance program — that's an organizational certification, not something a
   codebase can claim.
 - Native-side brotli decompression and the on-device patch-apply loop are specified precisely
-  (see `packages/sdk-react-native/README.md`) but the actual iOS/Android native modules have not
-  been compiled or run on a device in this environment — they need a real RN project, Xcode, and
-  Android Studio to verify.
+  (see `packages/sdk-react-native/README.md`). The **Android** side has since been compiled for
+  real (a scaffolded RN 0.87.1 project + a genuine `./gradlew assembleDebug`, which caught and
+  fixed two real linking bugs) but not yet run on an emulator/device. The **iOS** side has not
+  been compiled at all — that needs a Mac with Xcode, which this environment doesn't have.
 - No hosted/managed offering — Beacon is self-hosted only by design.

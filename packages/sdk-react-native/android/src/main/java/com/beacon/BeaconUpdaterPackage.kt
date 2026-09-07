@@ -14,6 +14,12 @@ import com.facebook.react.uimanager.ViewManager
  * interop layer" reasoning as `BeaconUpdaterModule.kt`'s own header comment.
  */
 class BeaconUpdaterPackage : ReactPackage {
+    // `ReactPackage.createNativeModules` is marked @Deprecated upstream (RN steers new modules
+    // toward `BaseReactPackage`/Codegen `TurboReactPackage`), but the classic `ReactPackage`
+    // interface itself is very much still supported — see this file's header comment for why we
+    // deliberately stay on it. Verified via a real Gradle build (RN 0.87.1) that this is a
+    // compiler warning, not an error; suppressed rather than left to accumulate build noise.
+    @Suppress("OVERRIDE_DEPRECATION")
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
         return listOf(BeaconUpdaterModule(reactContext))
     }

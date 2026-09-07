@@ -67,8 +67,7 @@ dependencies {
     //   implementation "org.brotli:dec:0.1.2"
     //
     // That's Google's own reference decoder (`org.brotli.dec.BrotliInputStream`), published to
-    // Maven Central. Uncomment once this module is pulled into a real Gradle build; a Gradle sync
-    // could not be run in this sandbox to confirm resolution.
+    // Maven Central.
     // ---------------------------------------------------------------------------------------
-    // implementation "org.brotli:dec:0.1.2"
+    implementation "org.brotli:dec:0.1.2"
 }

@@ -12,9 +12,9 @@ Published (eventually) as e.g. `react-native-beacon-updater`; inside this monore
 
 ## What's verified vs. what's specified-but-unbuilt (read this first)
 
-Being direct about the boundary of what could actually be run in the sandbox this was built in:
+Being direct about the boundary of what could actually be run in the environment this was built in:
 
-**Verified** (this sandbox has Node + pnpm, no Xcode/Gradle/device):
+**Verified — JS/TS layer** (Node + pnpm):
 - The entire JS/TS public API (`src/*.ts`) type-checks cleanly: `pnpm --filter
   @beacon/sdk-react-native exec tsc --noEmit` exits 0, against real `react-native` 0.76 type
   definitions (installed as a devDependency purely for this check — see "Install" below for why
@@ -30,29 +30,51 @@ Being direct about the boundary of what could actually be run in the sandbox thi
   with vitest the same way `packages/core` is, though no test file is included here (see
   "Known gaps" below).
 
-**Specified, but NOT built or run** (no Xcode, no CocoaPods, no Android SDK, no Gradle, no
-physical/simulated device in this sandbox):
+**Verified — Android native module** (real toolchain, real build, updated after initial writing):
+A bare RN 0.87.1 project was scaffolded, this package linked into it as a local dependency, and
+put through a genuine `./gradlew :beacon_sdk-react-native:assembleDebug` — not just read-through.
+This caught and fixed two real bugs the "specified but unbuilt" pass had missed:
+  1. `react-native.config.js` silently failed to load (the package declared `"type": "module"`
+     but the file used CommonJS `module.exports`), which would have broken autolinking for
+     **both** platforms for any real consumer. Fixed by renaming it to `react-native.config.cjs`
+     (Node's module-type detection respects the `.cjs` extension regardless of the package's
+     `"type"` field, and RN's config loader's search path already included that extension).
+  2. `local.properties`' `sdk.dir` needs forward slashes or escaped backslashes (Java
+     `.properties` files treat `\` as an escape character) — a packaging/docs detail now called
+     out in this README's install steps.
+  With those fixed: autolinking correctly discovers the module (confirmed via `npx react-native
+  config`), `org.brotli:dec` (now uncommented in `android/build.gradle`) resolves and links, and
+  a clean `:clean :assembleDebug --rerun-tasks` produces real compiled `.class` bytecode and a
+  real `beacon_sdk-react-native-debug.aar` — zero errors, zero warnings from this module's own
+  code (two trivial deprecation warnings were found and fixed: an `@Suppress` on
+  `createNativeModules`'s deprecated-override, and a redundant `package=` attribute in
+  `AndroidManifest.xml`). **What this does NOT cover**: it was not run on an emulator/device, so
+  the actual download → decompress → patch-apply → commit runtime flow is still unexercised —
+  only "does the Kotlin compile and link into a real RN app" is proven.
+
+**Still specified, but NOT built or run** (no macOS/Xcode/CocoaPods available in this environment):
 - `ios/BeaconUpdater.swift` + `ios/BeaconUpdater.m` — written to compile against the RN
   native-module conventions and the exact method signatures `src/NativeBeaconUpdater.ts`
   declares, but **never compiled**. The most likely real-world friction point:
   `RCT_EXTERN_METHOD` selector strings must exactly match Swift's `@objc`-bridged signatures,
   which is usually only verified with a real Xcode build (see the file's own header comment).
-- `android/src/main/java/com/beacon/*.kt` — same caveat: written to the same contract, never run
-  through a Gradle sync. `BeaconUpdaterModule.kt` additionally will not compile *at all* until the
-  Brotli Gradle dependency (commented out in `android/build.gradle`) is uncommented — this is
-  called out explicitly in both files, it is not an oversight.
-- The COPY/INSERT patch-replay loop in both native files mirrors
+  Given the two real bugs the Android build turned up above, treat this file with the same
+  suspicion until it gets an equivalent `pod install` + `xcodebuild` pass on a Mac.
+- The COPY/INSERT patch-replay loop in the Swift file mirrors
   `packages/core/src/delta.ts#applyBundlePatch` byte-for-byte and IS real, working logic (not a
   stub) — but "byte-for-byte on paper" and "verified byte-for-byte against a real patch produced
-  by `createBundleDiff`" are different claims; only the former is true here. Before shipping,
-  round-trip this against `packages/core/src/delta.test.ts`'s fixtures on a real device/simulator.
+  by `createBundleDiff`" are different claims; only the former is true here. The Android side of
+  this same loop compiles, but round-tripping it against `packages/core/src/delta.test.ts`'s
+  actual fixtures on a device/emulator is still outstanding for both platforms.
 - Neither native file wires an actual "reload the app" mechanism for `installMode: "immediate"`/
   `"on_next_resume"` — both leave an explicit `TODO(project-specific)` comment at that exact spot,
   because the right choice (JS-only reload vs. full process relaunch) is a per-app decision
   `hot-updater`/CodePush/Expo Updates each make differently, and none of the options can be
   exercised without a real linked project.
 - `examples/react-native-app` has not been scaffolded into a real RN project or run on a
-  device/simulator — see that directory's own README honesty note.
+  device/simulator — see that directory's own README honesty note. (A *separate*, throwaway
+  scaffold was used for the Android verification above; it wasn't this example app, and wasn't
+  kept in the repo.)
 
 ## Install
 
@@ -67,7 +89,7 @@ Then, for the native side:
 cd ios && pod install   # iOS — autolinking picks up ios/BeaconUpdater.podspec
 ```
 
-Android autolinking (via `react-native.config.js`) should pick up
+Android autolinking (via `react-native.config.cjs`) should pick up
 `android/src/main/java/com/beacon/*` automatically on a modern RN CLI project — no manual
 `MainApplication.getPackages()` edit needed.
 
@@ -97,19 +119,30 @@ nor Android ships a built-in Brotli decoder:
   that pod's `BrotliDecoderDecompress` C API (a single-shot call — patches are already read fully
   into memory before decompression, so no streaming API is needed).
 
-- **Android**: uncomment in `android/build.gradle`:
+- **Android**: already enabled — `android/build.gradle` ships with
   ```gradle
   implementation "org.brotli:dec:0.1.2"
   ```
-  `BeaconUpdaterModule.kt` already imports and calls `org.brotli.dec.BrotliInputStream` directly —
-  this is Google's own pure-Java reference decoder (no NDK/native-toolchain step required), so
-  uncommenting the dependency is the *only* remaining step on Android.
+  uncommented by default. `BeaconUpdaterModule.kt` imports and calls
+  `org.brotli.dec.BrotliInputStream` directly — this is Google's own pure-Java reference decoder
+  (no NDK/native-toolchain step required). This resolution was confirmed with a real Gradle build
+  (see "What's verified" above) — nothing further to do on Android for this dependency.
 
-Until this is wired up, `applyDiffPatch` will throw at runtime (iOS: a clear
-`BEACON_PATCH_APPLY_FAILED` rejection; Android: a compile error, since the import is
-unconditional). Apps that only ever use full-bundle updates (`isDiff: false` — see
-`deviceApi.ts`'s fallback behavior when a device isn't on the diff's exact base release) never
-hit this path, but should still wire it up before enabling diff patches server-side.
+Until iOS's pod is wired up, `applyDiffPatch` will throw at runtime there (a clear
+`BEACON_PATCH_APPLY_FAILED` rejection). Apps that only ever use full-bundle updates (`isDiff:
+false` — see `deviceApi.ts`'s fallback behavior when a device isn't on the diff's exact base
+release) never hit this path, but should still wire up the iOS pod before enabling diff patches
+server-side for iOS users.
+
+### Android Gradle setup note: `local.properties`
+
+If your app's `android/local.properties` writes `sdk.dir` with Windows-style backslashes (e.g.
+`sdk.dir=C:\Users\you\AppData\Local\Android\Sdk`), the Android Gradle Plugin will fail with a
+cryptic `IOException: The filename, directory name, or volume label syntax is incorrect` — Java
+`.properties` files treat `\` as an escape character. Use forward slashes instead
+(`sdk.dir=C:/Users/you/AppData/Local/Android/Sdk`), which works identically on Windows. This
+isn't specific to this SDK, but it's exactly what a clean verification build of this module hit
+first, so it's documented here rather than assumed obvious.
 
 ## `configure()`
 
