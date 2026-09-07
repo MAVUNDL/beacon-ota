@@ -1,0 +1,258 @@
+"use client";
+
+import * as React from "react";
+import { useParams } from "next/navigation";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Gauge,
+  HardDrive,
+  Pause,
+  Rocket,
+  RotateCcw,
+  ShieldAlert,
+  Zap,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import { api, ApiError } from "@/lib/api";
+import { useApiQuery } from "@/lib/use-api-query";
+import { useBreadcrumbs } from "@/lib/breadcrumb-context";
+import { diffSavingsPercent, formatBytes, formatDateTime } from "@/lib/utils";
+import { AdoptionChart } from "@/components/charts/adoption-chart";
+import { EventBreakdownChart } from "@/components/charts/event-breakdown-chart";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { QaTestLab } from "@/components/qa-test-lab";
+import { ReleaseStatusBadge } from "@/components/release-status-badge";
+import { RolloutSlider } from "@/components/rollout-slider";
+import { StatTile } from "@/components/stat-tile";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+const CRASH_RATE_WARNING_THRESHOLD = 0.05;
+
+export default function ReleaseDetailPage() {
+  const { appId, channelId, releaseId } = useParams<{ appId: string; channelId: string; releaseId: string }>();
+  const [rollbackOpen, setRollbackOpen] = React.useState(false);
+  const [isRollingBack, setIsRollingBack] = React.useState(false);
+  const [isMutatingStatus, setIsMutatingStatus] = React.useState(false);
+
+  const { data: appData } = useApiQuery(() => api.apps.get(appId), [appId]);
+  const { data: channelsData } = useApiQuery(() => api.apps.channels.list(appId), [appId]);
+  const { data: releaseData, isLoading: isLoadingRelease, refetch: refetchRelease } = useApiQuery(
+    () => api.releases.get(releaseId),
+    [releaseId],
+  );
+  const { data: analytics, isLoading: isLoadingAnalytics, refetch: refetchAnalytics } = useApiQuery(
+    () => api.releases.analytics(releaseId),
+    [releaseId],
+  );
+
+  const release = releaseData?.release;
+  const app = appData?.app;
+  const channel = channelsData?.channels.find((c) => c.id === channelId);
+
+  useBreadcrumbs([
+    { label: "Dashboard", href: "/" },
+    { label: app?.name ?? "…", href: app ? `/apps/${app.id}` : undefined },
+    { label: channel ? `${channel.name} channel` : "…", href: channel ? `/apps/${appId}/channels/${channelId}` : undefined },
+    { label: release ? `Release #${release.label}` : "…" },
+  ]);
+
+  function refetchAll() {
+    refetchRelease();
+    refetchAnalytics();
+  }
+
+  async function rollback() {
+    if (!release) return;
+    setIsRollingBack(true);
+    try {
+      await api.releases.rollback(release.id);
+      toast.success(`Release #${release.label} rolled back`);
+      setRollbackOpen(false);
+      refetchAll();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not roll back release");
+    } finally {
+      setIsRollingBack(false);
+    }
+  }
+
+  async function setStatus(status: "active" | "paused", rolloutPercentage?: number) {
+    if (!release) return;
+    setIsMutatingStatus(true);
+    try {
+      await api.releases.update(release.id, { status, ...(rolloutPercentage !== undefined ? { rolloutPercentage } : {}) });
+      toast.success(status === "paused" ? "Release paused" : "Release resumed");
+      refetchAll();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not update release");
+    } finally {
+      setIsMutatingStatus(false);
+    }
+  }
+
+  async function promoteToFull() {
+    if (!release) return;
+    setIsMutatingStatus(true);
+    try {
+      await api.releases.update(release.id, { rolloutPercentage: 100, status: "active" });
+      toast.success("Promoted to 100% rollout");
+      refetchAll();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not promote release");
+    } finally {
+      setIsMutatingStatus(false);
+    }
+  }
+
+  if (isLoadingRelease || !release) {
+    return (
+      <div className="grid gap-6">
+        <Skeleton className="h-10 w-64" />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <Skeleton key={i} className="h-24" />
+          ))}
+        </div>
+        <Skeleton className="h-72" />
+      </div>
+    );
+  }
+
+  const savings = diffSavingsPercent(release.bundleSize, release.diffSize);
+  const crashRate = analytics?.summary.crashRate ?? 0;
+  const crashIsHigh = crashRate >= CRASH_RATE_WARNING_THRESHOLD;
+  const isTerminal = release.status === "rolled_back" || release.status === "disabled";
+
+  return (
+    <div className="grid gap-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h1 className="font-mono text-2xl font-semibold tracking-tight">Release #{release.label}</h1>
+            <ReleaseStatusBadge status={release.status} />
+            {release.isMandatory && <Badge variant="warning">Mandatory</Badge>}
+          </div>
+          <p className="text-muted-foreground mt-1 text-sm">
+            Targets {release.targetAppVersion} · Shipped {formatDateTime(release.createdAt)}
+          </p>
+          {release.description && <p className="mt-2 max-w-2xl text-sm">{release.description}</p>}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {release.status === "active" && (
+            <Button variant="outline" disabled={isMutatingStatus} onClick={() => setStatus("paused")}>
+              <Pause /> Pause
+            </Button>
+          )}
+          {release.status === "paused" && (
+            <Button variant="outline" disabled={isMutatingStatus} onClick={() => setStatus("active")}>
+              <Rocket /> Resume
+            </Button>
+          )}
+          {!isTerminal && release.rolloutPercentage < 100 && (
+            <Button variant="outline" disabled={isMutatingStatus} onClick={promoteToFull}>
+              <Zap /> Promote to 100%
+            </Button>
+          )}
+          <Button variant="destructive" disabled={isTerminal} onClick={() => setRollbackOpen(true)}>
+            <RotateCcw /> Rollback
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatTile
+          label="Crash rate"
+          value={`${(crashRate * 100).toFixed(1)}%`}
+          icon={crashIsHigh ? AlertTriangle : ShieldAlert}
+          tone={crashIsHigh ? "destructive" : "success"}
+          hint={crashIsHigh ? "Above the 5% auto-rollback threshold" : "Within safe range"}
+        />
+        <StatTile
+          label="Install successes"
+          value={analytics?.summary.installSuccessCount ?? 0}
+          icon={CheckCircle2}
+          tone="success"
+          hint={`${analytics?.summary.installFailCount ?? 0} failed installs`}
+        />
+        <StatTile
+          label="Bundle size"
+          value={formatBytes(release.bundleSize)}
+          icon={HardDrive}
+          hint={release.diffSize ? `Patch: ${formatBytes(release.diffSize)}` : "No previous release to diff against"}
+        />
+        <StatTile
+          label="Patch savings"
+          value={savings !== null ? `${savings}%` : "—"}
+          icon={Gauge}
+          tone={savings !== null && savings > 0 ? "success" : "default"}
+          hint={savings !== null ? `Patch is ${savings}% smaller than the full bundle` : "Full bundle shipped"}
+        />
+      </div>
+
+      <Card>
+        <CardContent className="pt-1">
+          <RolloutSlider
+            releaseId={release.id}
+            initialValue={release.rolloutPercentage}
+            disabled={isTerminal}
+            onChanged={() => refetchRelease()}
+          />
+        </CardContent>
+      </Card>
+
+      <Tabs defaultValue="overview">
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="qa">QA Test Lab</TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview" className="grid gap-4 lg:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle>Adoption over time</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {isLoadingAnalytics ? (
+                <Skeleton className="h-64" />
+              ) : (
+                <AdoptionChart data={analytics?.adoptionByDay ?? []} />
+              )}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Event breakdown</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {isLoadingAnalytics ? (
+                <Skeleton className="h-64" />
+              ) : (
+                <EventBreakdownChart data={analytics?.eventCounts ?? []} />
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="qa">
+          <QaTestLab releaseId={release.id} />
+        </TabsContent>
+      </Tabs>
+
+      <ConfirmDialog
+        open={rollbackOpen}
+        onOpenChange={setRollbackOpen}
+        title={`Roll back release #${release.label}?`}
+        description="This immediately sets rollout to 0% and marks the release as rolled back. Devices already on it will fall back to the last good release on their next check-in."
+        confirmLabel="Roll back"
+        destructive
+        isLoading={isRollingBack}
+        onConfirm={rollback}
+      />
+    </div>
+  );
+}

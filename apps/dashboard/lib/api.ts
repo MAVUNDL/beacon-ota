@@ -1,0 +1,227 @@
+import type {
+  ApiKey,
+  App,
+  Channel,
+  DeploymentEventType,
+  Organization,
+  Platform,
+  QaSessionStatus,
+  QaTestSession,
+  Release,
+  ReleaseStatus,
+  User,
+  UserRole,
+} from "@beacon/shared";
+
+/**
+ * Typed fetch client for the Beacon dashboard API (packages/server, base path /api/v1).
+ * Reads the bearer token from localStorage (see lib/auth-context.tsx for the tradeoffs of
+ * that storage choice) and throws a typed ApiError with the server's JSON error message on
+ * any non-2xx response.
+ */
+
+export const API_BASE_URL =
+  process.env.NEXT_PUBLIC_BEACON_API_URL?.replace(/\/$/, "") ?? "http://localhost:4000/api/v1";
+
+export const AUTH_TOKEN_STORAGE_KEY = "beacon.token";
+
+export class ApiError extends Error {
+  status: number;
+  details?: unknown;
+
+  constructor(message: string, status: number, details?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.details = details;
+  }
+}
+
+function getToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function extractErrorMessage(body: unknown, fallback: string): string {
+  if (body && typeof body === "object" && "error" in body) {
+    const err = (body as { error: unknown }).error;
+    if (typeof err === "string") return err;
+    if (err && typeof err === "object") {
+      // zod .flatten() shape: { formErrors: string[], fieldErrors: {...} }
+      const flat = err as { formErrors?: string[]; fieldErrors?: Record<string, string[]> };
+      const fieldMsg = flat.fieldErrors ? Object.values(flat.fieldErrors).flat()[0] : undefined;
+      return flat.formErrors?.[0] ?? fieldMsg ?? fallback;
+    }
+  }
+  return fallback;
+}
+
+type RequestOptions = {
+  method?: "GET" | "POST" | "PATCH" | "DELETE" | "PUT";
+  json?: unknown;
+  formData?: FormData;
+  signal?: AbortSignal;
+};
+
+async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const token = getToken();
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  let body: BodyInit | undefined;
+  if (opts.formData) {
+    body = opts.formData;
+  } else if (opts.json !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(opts.json);
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      method: opts.method ?? "GET",
+      headers,
+      body,
+      signal: opts.signal,
+    });
+  } catch {
+    throw new ApiError(
+      `Could not reach the Beacon API at ${API_BASE_URL}. Is the server running?`,
+      0,
+    );
+  }
+
+  const text = await res.text();
+  const data = text ? safeJsonParse(text) : undefined;
+
+  if (!res.ok) {
+    throw new ApiError(extractErrorMessage(data, `Request failed with status ${res.status}`), res.status, data);
+  }
+  return data as T;
+}
+
+function safeJsonParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { error: text };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------
+
+export type AuthUser = Pick<User, "id" | "name" | "email" | "role"> & { orgId?: string };
+
+export const api = {
+  auth: {
+    signup: (body: { orgName: string; name: string; email: string; password: string }) =>
+      request<{ token: string; user: AuthUser; org: Organization }>("/auth/signup", {
+        method: "POST",
+        json: body,
+      }),
+    login: (body: { email: string; password: string }) =>
+      request<{ token: string; user: AuthUser }>("/auth/login", { method: "POST", json: body }),
+    me: () => request<AuthUser & { orgId: string }>("/auth/me"),
+  },
+
+  apps: {
+    list: () => request<{ apps: App[] }>("/apps"),
+    create: (body: { name: string; slug: string; platform: Platform; bundleId: string }) =>
+      request<{ app: App }>("/apps", { method: "POST", json: body }),
+    get: (appId: string) => request<{ app: App }>(`/apps/${appId}`),
+    remove: (appId: string) => request<{ deleted: true }>(`/apps/${appId}`, { method: "DELETE" }),
+
+    channels: {
+      list: (appId: string) => request<{ channels: Channel[] }>(`/apps/${appId}/channels`),
+      create: (appId: string, body: { name: string }) =>
+        request<{ channel: Channel }>(`/apps/${appId}/channels`, { method: "POST", json: body }),
+    },
+
+    devices: {
+      list: (appId: string, limit = 100) =>
+        request<{ devices: import("@beacon/shared").Device[] }>(`/apps/${appId}/devices?limit=${limit}`),
+    },
+
+    apiKeys: {
+      list: (appId: string) => request<{ apiKeys: ApiKey[] }>(`/apps/${appId}/api-keys`),
+      create: (appId: string, body: { name: string }) =>
+        request<{ apiKey: ApiKey; key: string }>(`/apps/${appId}/api-keys`, {
+          method: "POST",
+          json: body,
+        }),
+      // NOTE: matches the server's actual mount point (appsRoutes registers this path itself,
+      // and the router is mounted at /apps) — not the app-scoped shape you might expect.
+      revoke: (keyId: string) =>
+        request<{ revoked: true }>(`/apps/api-keys/${keyId}`, { method: "DELETE" }),
+    },
+  },
+
+  channels: {
+    releases: {
+      list: (channelId: string, limit = 100) =>
+        request<{ releases: Release[] }>(`/channels/${channelId}/releases?limit=${limit}`),
+      create: (channelId: string, formData: FormData) =>
+        request<{ release: Release }>(`/channels/${channelId}/releases`, {
+          method: "POST",
+          formData,
+        }),
+    },
+  },
+
+  releases: {
+    get: (releaseId: string) => request<{ release: Release }>(`/releases/${releaseId}`),
+    update: (
+      releaseId: string,
+      body: { rolloutPercentage?: number; status?: ReleaseStatus; description?: string },
+    ) => request<{ release: Release }>(`/releases/${releaseId}`, { method: "PATCH", json: body }),
+    rollback: (releaseId: string) =>
+      request<{ release: Release }>(`/releases/${releaseId}/rollback`, { method: "POST" }),
+    analytics: (releaseId: string) =>
+      request<{
+        releaseId: string;
+        eventCounts: { eventType: DeploymentEventType; count: number }[];
+        adoptionByDay: { day: string; count: number }[];
+        summary: {
+          installSuccessCount: number;
+          installFailCount: number;
+          crashCount: number;
+          crashRate: number;
+        };
+      }>(`/releases/${releaseId}/analytics`),
+
+    qaSessions: {
+      list: (releaseId: string) =>
+        request<{ qaSessions: QaTestSession[] }>(`/releases/${releaseId}/qa-sessions`),
+      create: (releaseId: string, body: { testerDeviceId: string }) =>
+        request<{ qaSession: QaTestSession }>(`/releases/${releaseId}/qa-sessions`, {
+          method: "POST",
+          json: body,
+        }),
+    },
+  },
+
+  qaSessions: {
+    update: (sessionId: string, body: { status: QaSessionStatus; feedback?: string }) =>
+      request<{ qaSession: QaTestSession }>(`/qa-sessions/${sessionId}`, {
+        method: "PATCH",
+        json: body,
+      }),
+  },
+
+  orgs: {
+    me: () => request<{ org: Organization; members: (Pick<User, "id" | "name" | "email" | "role"> & { createdAt: string })[] }>(
+      "/orgs/me",
+    ),
+    addMember: (body: { name: string; email: string; password: string; role: Exclude<UserRole, "owner"> }) =>
+      request<{ member: Pick<User, "id" | "name" | "email" | "role"> }>("/orgs/me/members", {
+        method: "POST",
+        json: body,
+      }),
+  },
+};
