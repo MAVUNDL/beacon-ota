@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import { db, organizations, users } from "@beacon/db";
-import { hashPassword, signSession, verifyPassword } from "../auth.js";
+import { hashPassword, requireSession, signSession, verifyPassword } from "../auth.js";
 
 export const authRoutes = new Hono();
 
@@ -51,10 +51,14 @@ authRoutes.post("/login", zValidator("json", LoginSchema), async (c) => {
   return c.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
 });
 
-authRoutes.get("/me", async (c) => {
-  // Populated by requireSession in the parent app for any route under /api/v1 except these two.
+authRoutes.get("/me", requireSession, async (c) => {
+  // FIX: this route reads c.get("session") but, unlike the dashboard-api group in index.ts,
+  // authRoutes itself was never mounted behind `requireSession` — login/signup must stay public,
+  // so the middleware needs to be applied per-route here rather than for the whole router. Before
+  // this fix, `session` was always undefined and every /auth/me call returned 401 regardless of
+  // whether a valid token was sent — found via the dashboard's real login flow, which calls this
+  // immediately after login and broke on it.
   const session = c.get("session");
-  if (!session) return c.json({ error: "Unauthorized" }, 401);
   const user = await db.query.users.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, session.userId) });
   if (!user) return c.json({ error: "Not found" }, 404);
   return c.json({ id: user.id, name: user.name, email: user.email, role: user.role, orgId: user.orgId });
