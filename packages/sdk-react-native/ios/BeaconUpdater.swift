@@ -289,6 +289,20 @@ class BeaconUpdater: RCTEventEmitter {
     ]
   }
 
+  // MARK: - Spec: getCurrentBundleLabel
+  //
+  // Deliberately NOT read from `constantsToExport()` above — ported from the Android side after a
+  // real bug found by live-testing there (see BeaconUpdaterModule.kt's copy of this comment and
+  // NativeBeaconUpdater.ts's spec doc for the full story): RN's bridge evaluates
+  // `constantsToExport()`/`getConstants()` exactly once, at module init, and caches it in JS —
+  // correct for `appVersion` but wrong for `currentBundleLabel`, which `commitStagedBundle` mutates
+  // mid-session for `installMode: "on_next_restart"`/`"on_next_resume"`. `readMetadata()` here
+  // already re-reads from disk on every call (unlike the JS-side caching this works around), so
+  // this method is a thin, always-fresh wrapper around it.
+  @objc func getCurrentBundleLabel(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    resolve(readMetadata().currentBundleLabel)
+  }
+
   // MARK: - Spec: device id
 
   @objc func getOrCreateDeviceId(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {

@@ -75,7 +75,19 @@ class BeaconUpdaterClient {
     this.config?.onLogEvent?.(message, meta);
   }
 
-  /** Reads the running bundle's label + the native app version — never makes a network call. */
+  /**
+   * Reads the running bundle's label + the native app version — never makes a network call.
+   *
+   * CAVEAT (found via live testing, not merely reasoned about): `currentBundleLabel` here comes
+   * from `getConstants()`, which RN's bridge evaluates once at module init and never re-queries.
+   * That's correct for `appVersion` (genuinely fixed for the process's lifetime) but means the
+   * `label` half of this can lag reality: after `applyUpdate()` with `installMode:
+   * "on_next_restart"`/`"on_next_resume"`, the label on disk has already changed but this method
+   * keeps returning the pre-update value until the app actually restarts (those install modes
+   * deliberately don't restart it themselves). Fine for a cheap "what am I currently running"
+   * display, but do NOT use it to decide "did my update apply yet" within the same session —
+   * `checkForUpdate()` below does not make that mistake internally, for exactly this reason.
+   */
   getCurrentVersion(): CurrentVersionInfo {
     const constants = BeaconUpdaterNative.getConstants();
     return { label: constants.currentBundleLabel, appVersion: constants.appVersion };
@@ -86,18 +98,27 @@ class BeaconUpdaterClient {
    * Resolves `null` when the server says no update is available (`updateAvailable: false`) —
    * never rejects for "no update", only for actual request failures (bad config, network error,
    * non-2xx response, or a response that fails `CheckForUpdateResponseSchema` validation).
+   *
+   * Deliberately does NOT build `currentLabel` from `getCurrentVersion()` — see that method's
+   * caveat above. A real bug was found live by exercising `installMode: "on_next_restart"` twice
+   * in one session: with the cached label, the second `checkForUpdate()` call reported the
+   * release that had *just* been staged as newly "available" all over again, and the SDK
+   * redundantly re-downloaded and re-applied it. `getCurrentBundleLabel()` always re-reads the
+   * persisted value, so a device that has staged-but-not-yet-restarted correctly keeps reporting
+   * its true current label until it actually is one.
    */
   async checkForUpdate(): Promise<UpdateInfo | null> {
     const config = this.ensureConfigured();
     const deviceId = await this.resolveDeviceId();
-    const current = this.getCurrentVersion();
+    const currentAppVersion = this.getCurrentVersion().appVersion;
+    const currentLabel = await BeaconUpdaterNative.getCurrentBundleLabel();
     const platform: BeaconPlatform = config.platform ?? (Platform.OS === "ios" ? "ios" : "android");
 
     const requestBody: CheckForUpdateRequest = {
       appId: config.appId,
       channel: config.channel,
-      currentVersion: current.appVersion,
-      currentLabel: current.label,
+      currentVersion: currentAppVersion,
+      currentLabel,
       deviceId,
       platform,
       osVersion: typeof Platform.Version === "string" ? Platform.Version : String(Platform.Version),

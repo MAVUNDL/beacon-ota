@@ -60,6 +60,26 @@ export interface Spec extends TurboModule {
   // ---------------------------------------------------------------------------------------
   getConstants(): BeaconUpdaterConstants;
 
+  /**
+   * Live (never cached) read of `currentBundleLabel`. Unlike `getConstants()` above — which RN's
+   * bridge evaluates exactly once, at module init, and never re-queries for the lifetime of the
+   * JS instance, by design (that's the whole point of a "constants" export) — this always
+   * re-reads the persisted value from disk.
+   *
+   * Added after a real bug found by live-testing `installMode: "on_next_restart"`: because that
+   * mode deliberately does NOT restart the process (see `commitStagedBundle` below), the running
+   * JS instance's cached `getConstants()` value keeps reporting the *pre-update* label even
+   * though `currentBundleLabel` has already been bumped on disk. `checkForUpdate()` used to build
+   * its request from `getConstants()`, so calling it a second time in the same session — before
+   * the actual next restart — would report the release that was JUST staged as "available" all
+   * over again, and the SDK would redundantly re-download and re-"apply" it (confirmed live:
+   * happens on every repeat check, not just once). `checkForUpdate()` now calls this method
+   * instead for the label it reports. `getConstants().currentBundleLabel` is left as-is for cheap
+   * synchronous UI display — just be aware it can lag behind this method by design until the app
+   * actually restarts.
+   */
+  getCurrentBundleLabel(): Promise<number>;
+
   // ---------------------------------------------------------------------------------------
   // Device id (only used when `BeaconUpdaterConfig.getDeviceId` is NOT supplied — see README
   // "Device id strategy"). Generates a random UUID on first call and persists it (iOS:
@@ -123,6 +143,13 @@ export interface Spec extends TurboModule {
    * *if* a later launch trips the boot-failure threshold and auto-reverts, the queued
    * `crash_detected` report (see `getPendingCrashReport`) can carry the right `releaseId` —
    * `ReportStatusRequestSchema` requires it and the label alone isn't enough to recover it.
+   *
+   * For `"on_next_restart"`/`"on_next_resume"`, "does nothing further" describes the *bundle
+   * file* — it's genuinely already swapped in and will boot correctly next time. It does NOT mean
+   * the rest of the app can treat the update as applied yet: the current JS instance keeps running
+   * the old code, and `getConstants()`'s cached `currentBundleLabel` keeps reporting the old label
+   * for the rest of this session (see `getCurrentBundleLabel()` above for why, and why
+   * `checkForUpdate()` doesn't make this mistake).
    */
   commitStagedBundle(stagedPath: string, releaseId: string, label: number, installMode: string): Promise<void>;
 

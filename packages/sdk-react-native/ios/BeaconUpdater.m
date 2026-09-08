@@ -24,6 +24,8 @@
 // to `constantsToExport` (see BeaconUpdater.swift), not a method exported via
 // `RCT_EXTERN_METHOD`. Exporting it here as well would create a duplicate/conflicting selector.
 
+RCT_EXTERN_METHOD(getCurrentBundleLabel:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(getOrCreateDeviceId:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 
 RCT_EXTERN_METHOD(downloadFile:(NSString *)url

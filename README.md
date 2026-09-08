@@ -116,6 +116,18 @@ synchronous (`.commit()`); re-verified from a clean install that it now settles 
 restart. Full narrative in `packages/sdk-react-native/README.md`'s "isMandatory enforcement"
 section.
 
+A follow-up pass did the same for **non-mandatory** updates (`installMode: "on_next_restart"` —
+auto-staged silently, no forced restart, applied on the next natural cold start) and found two more
+real bugs, an eighth and a ninth: (1) `checkForUpdate()` used to read a bridge value RN caches once
+at module init, so re-checking in the same session after staging an update reported it as newly
+available all over again and re-downloaded/re-applied it in a loop — fixed with a dedicated
+always-fresh native read; (2) while chasing that fix, discovered the demo app's own
+`./gradlew assembleRelease` was silently skipping JS re-bundling across multiple builds in a row
+(confirmed by grepping the actual bytes inside the built APK), so several "successful" builds never
+actually contained the edits being tested — fixed by rebuilding with `--rerun-tasks`. Both
+re-verified live from clean installs. Full narrative in `packages/sdk-react-native/README.md`'s
+"on_next_restart" section.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via

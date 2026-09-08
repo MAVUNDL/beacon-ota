@@ -197,6 +197,43 @@ gaps" below for why). Both gaps have since been closed on Android and verified l
     returned `UpdateInfo.isMandatory` in "Public API" below); this SDK makes that policy *possible
     to enforce for real* rather than leaving `"immediate"` a no-op.
 
+**Update — non-mandatory updates now use `installMode: "on_next_restart"` for real, and this pass
+found two more genuine bugs** (one in this SDK, one in the demo's own build tooling — both only
+found by actually running the thing, neither visible from reading the code):
+  1. **SDK bug: a live infinite re-download loop, caused by `getConstants()` staleness.**
+     `checkForUpdate()` used to build its request from `getCurrentVersion()`, which reads
+     `getConstants()` — a value RN's bridge evaluates exactly once, at module init, and never
+     re-queries (by design; that's the entire point of a "constants" export). `commitStagedBundle`
+     mutates `currentBundleLabel` mid-session for `"on_next_restart"`/`"on_next_resume"` (the whole
+     point of those modes is to *not* restart immediately), so the cached value goes stale the
+     instant a non-mandatory update stages. Confirmed live: a fresh install auto-staged a real
+     non-mandatory release correctly (no forced restart, banner unchanged — exactly right), but
+     tapping "check for update" again *in that same session* reported the release that had JUST
+     been staged as newly available all over again, and the SDK dutifully re-downloaded and
+     re-"applied" it. Fixed by adding a real `@ReactMethod getCurrentBundleLabel()` that always
+     re-reads the persisted value (Android confirmed live; iOS ported for parity, build-only —
+     see `NativeBeaconUpdater.ts`'s spec doc on both methods for the full writeup) and pointing
+     `checkForUpdate()` at it instead. Re-verified from a clean install: staging a release, then
+     manually re-checking in the same session, now correctly reports "up to date"; a real
+     force-stop/relaunch afterward boots the new bundle and itself reports "up to date" too.
+  2. **Tooling bug: the demo app's own `assembleRelease` silently shipped a stale JS bundle.**
+     While root-causing bug #1 above, the very first fix appeared to not work at all when tested
+     live — same infinite loop, unchanged. Extracting `assets/index.android.bundle` straight out of
+     the rebuilt APK and grepping it proved why: it didn't contain the string
+     `"getCurrentBundleLabel"` anywhere — the fix was never actually in the code that ran. Gradle's
+     `:app:createBundleReleaseJsAndAssets` task (the one that invokes Metro to produce the bundle
+     baked into a release APK) was reporting `UP-TO-DATE` and skipping entirely across multiple
+     `./gradlew assembleRelease` runs in a row, despite `App.tsx` and the SDK's own `.ts`/`.kt`
+     sources having changed on disk — `--info` confirmed the task was genuinely being skipped, not
+     merely logged confusingly. The reliable fix was `./gradlew assembleRelease --rerun-tasks`
+     (confirmed: `114 actionable tasks: 114 executed`, vs. as few as 0 of the JS/Kotlin-relevant
+     ones on the runs that silently kept the stale bundle) — a plain `clean` before `assembleRelease`
+     should work too. **This is a real trap for anyone iterating on a release build in this repo's
+     scaffold pattern**: a successful `BUILD SUCCESSFUL` with an unchanged-looking task list does
+     NOT guarantee your latest JS/native edits are in the APK you just installed — when in doubt,
+     `unzip -p app-release.apk assets/index.android.bundle | grep <a string you just added>` is the
+     only way to be sure, and `--rerun-tasks` (or `clean`) is the fix if it's missing.
+
 **Verified — iOS native module** (real toolchain, via GitHub Actions macOS CI — no local Mac was
 available to build this on directly, so `.github/workflows/verify-ios-sdk.yml` does the same
 scaffold-and-link dance as the Android check above, but on a `macos-15` runner): the workflow
@@ -403,9 +440,16 @@ something this package doesn't re-export.
 ### `checkForUpdate()`
 
 POSTs `${apiUrl}/check-for-update` with the exact shape `CheckForUpdateRequestSchema`
-(`@beacon/shared`) validates, using `getCurrentVersion()` for `currentVersion`/`currentLabel` and
-the resolved device id (see "Device id strategy"). Resolves `null` when
-`updateAvailable: false`; only rejects on an actual request failure.
+(`@beacon/shared`) validates, using `getCurrentVersion().appVersion` for `currentVersion` and the
+resolved device id (see "Device id strategy"). Resolves `null` when `updateAvailable: false`; only
+rejects on an actual request failure.
+
+`currentLabel` deliberately does **not** come from `getCurrentVersion()` — it comes from a
+dedicated always-fresh `getCurrentBundleLabel()` native call. Found live: with the cached
+`getConstants()` value, calling this a second time in the same session after staging a
+non-mandatory (`"on_next_restart"`/`"on_next_resume"`) update would report the just-staged release
+as newly available all over again, and the SDK would re-download and re-apply it in a loop. See
+"What's verified" above for the full story.
 
 ### `downloadUpdate(update, onProgress?)`
 
@@ -434,6 +478,14 @@ JS bridge). Reports `download_start` before the transfer and `download_complete`
 
 Synchronous; reads `NativeBeaconUpdater.getConstants()`. `label: 0` means "still on the bundle
 shipped inside the app binary — no OTA update has ever been applied".
+
+**Caveat, found live, not just reasoned about:** `getConstants()` is evaluated once by RN's bridge,
+at module init, and never re-queried — correct for `appVersion` (genuinely fixed for the process's
+lifetime) but not for `label`, which changes mid-session for `"on_next_restart"`/`"on_next_resume"`
+applies. Use this for a cheap "what's currently running" display; do not use it to decide "did my
+update apply yet" within the same session — it will keep saying the pre-update label until the app
+actually restarts. `checkForUpdate()` uses a separate, always-fresh native call internally for
+exactly this reason (see above).
 
 ## Device id strategy
 

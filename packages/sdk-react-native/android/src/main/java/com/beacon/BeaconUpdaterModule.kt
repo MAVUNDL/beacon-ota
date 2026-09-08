@@ -214,6 +214,19 @@ class BeaconUpdaterModule(reactContext: ReactApplicationContext) : ReactContextB
     }
 
     // -----------------------------------------------------------------------------------------
+    // Spec: getCurrentBundleLabel — a real `@ReactMethod`, deliberately NOT read from the
+    // `getConstants()` map above. RN's bridge evaluates `getConstants()` exactly once, at module
+    // init, and caches it in JS for the life of the instance — correct for genuinely-constant
+    // values, wrong for `currentBundleLabel`, which `commitStagedBundle` mutates mid-session for
+    // `"on_next_restart"`/`"on_next_resume"`. See that method's spec doc for the real bug this
+    // fixed (a live-tested infinite re-download/re-apply loop).
+    // -----------------------------------------------------------------------------------------
+    @ReactMethod
+    fun getCurrentBundleLabel(promise: Promise) {
+        promise.resolve(currentBundleLabel())
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Spec: getOrCreateDeviceId
     // -----------------------------------------------------------------------------------------
     @ReactMethod
