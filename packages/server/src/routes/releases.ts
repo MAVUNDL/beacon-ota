@@ -11,6 +11,7 @@ import { addToAllowlist, getAllowlistedDeviceIds, removeFromAllowlist } from "..
 import { notifyRollback } from "../lib/webhooks.js";
 import { computeBundleDiff, findComparisonRelease } from "../lib/bundleDiff.js";
 import { computeSourceDiff } from "../lib/sourceDiff.js";
+import { CLEARED_RAMP_FIELDS } from "../lib/rolloutRampScheduler.js";
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount patterns
 // ("/channels/*", "/releases/*") directly on the top-level app — see index.ts's comment for why
@@ -59,6 +60,30 @@ releaseRoutes.get("/channels/:channelId/releases", async (c) => {
     with: { createdBy: { columns: { name: true } } },
   });
   return c.json({ releases: rows.map(withAuthorName) });
+});
+
+/** Every release across every channel of an app, newest first — for the dashboard's "compare to
+ *  any release" picker (a release's own channel-scoped list doesn't let you compare e.g. a
+ *  staging release against what's currently live in production). Channel name is joined in since
+ *  labels are only unique per-channel, not per-app. */
+releaseRoutes.get("/apps/:appId/releases", async (c) => {
+  const app = await db.query.apps.findFirst({
+    where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, c.req.param("appId")), eqFn(t.orgId, c.get("orgId"))),
+  });
+  if (!app) return c.json({ error: "Not found" }, 404);
+
+  const appChannels = await db.query.channels.findMany({ where: (t, { eq: eqFn }) => eqFn(t.appId, app.id) });
+  const channelById = new Map(appChannels.map((ch) => [ch.id, ch.name]));
+
+  const rows = await db.query.releases.findMany({
+    where: (t, { inArray }) => inArray(t.channelId, appChannels.map((ch) => ch.id)),
+    orderBy: (t, { desc: descFn }) => descFn(t.createdAt),
+    limit: Math.min(Number(c.req.query("limit") ?? 100), 500),
+    with: { createdBy: { columns: { name: true } } },
+  });
+  return c.json({
+    releases: rows.map((r) => ({ ...withAuthorName(r), channelName: channelById.get(r.channelId) ?? null })),
+  });
 });
 
 // 1 MB — generous for a real OTA-sized change (a handful of files) while bounding the worst case
@@ -196,10 +221,17 @@ releaseRoutes.patch("/releases/:releaseId", zValidator("json", UpdateReleaseSche
   if (!owned) return c.json({ error: "Not found" }, 404);
 
   const patch = c.req.valid("json");
+  // A manual rollout-percentage change or a status other than "active" means the operator is
+  // overriding whatever a scheduled ramp was doing for this release — cancel it outright rather
+  // than let the next scheduler tick silently overwrite the manual change (or keep climbing a
+  // release that was just paused or rolled back). See rolloutRampScheduler.ts's doc comment.
+  const cancelsRamp = patch.rolloutPercentage !== undefined || (patch.status !== undefined && patch.status !== "active");
+
   const [updated] = await db
     .update(releases)
     .set({
       ...patch,
+      ...(cancelsRamp ? CLEARED_RAMP_FIELDS : {}),
       promotedAt: patch.rolloutPercentage && patch.rolloutPercentage > 0 ? new Date() : owned.release.promotedAt,
     })
     .where(eq(releases.id, owned.release.id))
@@ -252,7 +284,7 @@ releaseRoutes.post("/releases/:releaseId/rollback", async (c) => {
 
   const [updated] = await db
     .update(releases)
-    .set({ status: "rolled_back", rolloutPercentage: 0 })
+    .set({ status: "rolled_back", rolloutPercentage: 0, ...CLEARED_RAMP_FIELDS })
     .where(eq(releases.id, owned.release.id))
     .returning();
 
@@ -328,19 +360,36 @@ releaseRoutes.get("/releases/:releaseId/analytics", async (c) => {
 // and the honest limitation around minified output amplifying apparent diff size).
 // ---------------------------------------------------------------------------
 
+// `?compareTo=<releaseId>` lets the caller diff against ANY other release of the same app (any
+// channel — e.g. comparing a staging release against what's live in production), not just the
+// one `findComparisonRelease` would auto-pick. This works for the bundle diff (unlike the source
+// diff below) because `computeBundleDiff` downloads both bundles fresh from storage and diffs
+// them on demand — there's nothing precomputed to be tied to a specific pair of releases.
 releaseRoutes.get("/releases/:releaseId/diff", async (c) => {
   const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
 
-  const comparedTo = await findComparisonRelease(owned.release);
-  if (!comparedTo) {
-    return c.json({
-      releaseId: owned.release.id,
-      comparedToReleaseId: null,
-      comparedToLabel: null,
-      available: false,
-      reason: "This is the first release in this channel — nothing to compare against.",
-    });
+  const compareToId = c.req.query("compareTo");
+  let comparedTo: NonNullable<Awaited<ReturnType<typeof findComparisonRelease>>>;
+  if (compareToId) {
+    const compareToOwned = await loadOwnedRelease(compareToId, c.get("orgId"));
+    if (!compareToOwned) return c.json({ error: "compareTo release not found" }, 404);
+    if (compareToOwned.app.id !== owned.app.id) {
+      return c.json({ error: "compareTo must be a release of the same app" }, 400);
+    }
+    comparedTo = compareToOwned.release;
+  } else {
+    const auto = await findComparisonRelease(owned.release);
+    if (!auto) {
+      return c.json({
+        releaseId: owned.release.id,
+        comparedToReleaseId: null,
+        comparedToLabel: null,
+        available: false,
+        reason: "This is the first release in this channel — nothing to compare against.",
+      });
+    }
+    comparedTo = auto;
   }
 
   const result = await computeBundleDiff(owned.app.id, owned.release, comparedTo);

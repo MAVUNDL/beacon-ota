@@ -24,6 +24,7 @@ import { EventBreakdownChart } from "@/components/charts/event-breakdown-chart";
 import { AllowlistDialog } from "@/components/allowlist-dialog";
 import { BundleDiffView } from "@/components/bundle-diff-view";
 import { BundleFilesView } from "@/components/bundle-files-view";
+import { CompareToSelector } from "@/components/compare-to-selector";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PromoteReleaseDialog } from "@/components/promote-release-dialog";
 import { QaTestLab } from "@/components/qa-test-lab";
@@ -44,6 +45,7 @@ export default function ReleaseDetailPage() {
   const [rollbackOpen, setRollbackOpen] = React.useState(false);
   const [isRollingBack, setIsRollingBack] = React.useState(false);
   const [isMutatingStatus, setIsMutatingStatus] = React.useState(false);
+  const [compareToReleaseId, setCompareToReleaseId] = React.useState<string | null>(null);
 
   const { data: appData } = useApiQuery(() => api.apps.get(appId), [appId]);
   const { data: channelsData } = useApiQuery(() => api.apps.channels.list(appId), [appId]);
@@ -234,13 +236,16 @@ export default function ReleaseDetailPage() {
       </Card>
 
       <Tabs defaultValue="overview">
-        <TabsList>
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="changes">Changes</TabsTrigger>
-          <TabsTrigger value="files">Files</TabsTrigger>
-          <TabsTrigger value="source">Source</TabsTrigger>
-          <TabsTrigger value="qa">QA Test Lab</TabsTrigger>
-        </TabsList>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList>
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="changes">Changes</TabsTrigger>
+            <TabsTrigger value="files">Files</TabsTrigger>
+            <TabsTrigger value="source">Source</TabsTrigger>
+            <TabsTrigger value="qa">QA Test Lab</TabsTrigger>
+          </TabsList>
+          <CompareToSelector appId={appId} currentReleaseId={release.id} value={compareToReleaseId} onChange={setCompareToReleaseId} />
+        </div>
         <TabsContent value="overview" className="grid gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
@@ -268,12 +273,19 @@ export default function ReleaseDetailPage() {
           </Card>
         </TabsContent>
         <TabsContent value="changes">
-          <BundleDiffView releaseId={release.id} />
+          <BundleDiffView releaseId={release.id} compareToReleaseId={compareToReleaseId ?? undefined} />
         </TabsContent>
         <TabsContent value="files">
-          <BundleFilesView releaseId={release.id} />
+          <BundleFilesView releaseId={release.id} compareToReleaseId={compareToReleaseId ?? undefined} />
         </TabsContent>
         <TabsContent value="source">
+          {compareToReleaseId && (
+            <p className="text-muted-foreground mb-3 text-xs">
+              The &quot;Compare to&quot; picker above only affects Changes/Files — Source always compares against
+              the immediately preceding release, since it&apos;s a diff captured once at deploy time, not
+              recomputed on demand.
+            </p>
+          )}
           <SourceDiffView releaseId={release.id} />
         </TabsContent>
         <TabsContent value="qa">

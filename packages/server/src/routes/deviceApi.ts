@@ -7,6 +7,7 @@ import { isReleaseAvailableToDevice, matchesRange, shouldAutoRollback } from "@b
 import { autoHealRollback } from "../lib/releaseRecovery.js";
 import { getAllowlistedDeviceIds } from "../lib/rolloutRules.js";
 import { notifyRollback } from "../lib/webhooks.js";
+import { CLEARED_RAMP_FIELDS } from "../lib/rolloutRampScheduler.js";
 
 /**
  * The two endpoints the RN SDK actually calls at runtime (packages/sdk-react-native). Auth is
@@ -152,7 +153,7 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
         // `.returning()`, not assumed) goes on to call autoHealRollback below.
         const rolledBackRows = await db
           .update(releases)
-          .set({ status: "rolled_back", rolloutPercentage: 0 })
+          .set({ status: "rolled_back", rolloutPercentage: 0, ...CLEARED_RAMP_FIELDS })
           .where(and(eq(releases.id, body.releaseId), eq(releases.status, "active")))
           .returning();
         if (rolledBackRows.length > 0) {

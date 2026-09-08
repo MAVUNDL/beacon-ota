@@ -187,6 +187,15 @@ export const api = {
         request<{ channel: Channel }>(`/apps/${appId}/channels`, { method: "POST", json: body }),
     },
 
+    // Every release across every channel of this app, newest first — for the "compare to any
+    // release" picker (a channel's own release list doesn't let you compare e.g. a staging
+    // release against what's live in production). `channelName` disambiguates labels, which are
+    // only unique per-channel.
+    allReleases: (appId: string, limit = 100) =>
+      request<{ releases: (ReleaseWithAuthor & { channelName: string | null })[] }>(
+        `/apps/${appId}/releases?limit=${limit}`,
+      ),
+
     devices: {
       list: (appId: string, limit = 100) =>
         request<{ devices: import("@beacon/shared").Device[] }>(`/apps/${appId}/devices?limit=${limit}`),
@@ -271,9 +280,11 @@ export const api = {
     // different from the compressed binary patch a device downloads (that answers "how many
     // bytes"; this answers "what code"). GitHub-style: beautified source, line-based hunks with
     // real line numbers, word-level highlight within changed lines — both for the whole bundle
-    // and, in `files`, broken down per Metro module ("Files changed"). See
-    // packages/server/src/lib/bundleDiff.ts.
-    diff: (releaseId: string) =>
+    // and, in `files`, broken down per Metro module ("Files changed"). `compareToReleaseId`
+    // overrides the server's own auto-picked comparison (the immediately preceding release) with
+    // any other release of the same app, any channel — e.g. comparing a staging release against
+    // what's currently live in production. See packages/server/src/lib/bundleDiff.ts.
+    diff: (releaseId: string, compareToReleaseId?: string) =>
       request<{
         releaseId: string;
         comparedToReleaseId: string | null;
@@ -291,7 +302,7 @@ export const api = {
           hunks: DiffHunkDto[];
         }[] | null;
         filesNote?: string;
-      }>(`/releases/${releaseId}/diff`),
+      }>(`/releases/${releaseId}/diff${compareToReleaseId ? `?compareTo=${compareToReleaseId}` : ""}`),
     // Real React Native source — actual file paths, actual human-authored code — captured
     // client-side by `beacon deploy` as a real `git diff` at deploy time (never derived from the
     // bundle, which never contains it). Only available for releases deployed from a git checkout

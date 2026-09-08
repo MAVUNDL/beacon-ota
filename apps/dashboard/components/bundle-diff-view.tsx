@@ -16,10 +16,14 @@ import { DiffHunksTable } from "@/components/diff-hunks-table";
  * changed line — the same "line hunks + word highlight" combination GitHub's own diff view uses.
  *
  * This tab shows the whole bundle as one diff. For the same change broken down by file, see the
- * "Files" tab (`bundle-files-view.tsx`).
+ * "Files" tab (`bundle-files-view.tsx`). `compareToReleaseId` (from `CompareToSelector` on the
+ * release detail page) overrides the server's own auto-picked comparison release.
  */
-export function BundleDiffView({ releaseId }: { releaseId: string }) {
-  const { data, isLoading } = useApiQuery(() => api.releases.diff(releaseId), [releaseId]);
+export function BundleDiffView({ releaseId, compareToReleaseId }: { releaseId: string; compareToReleaseId?: string }) {
+  const { data, isLoading } = useApiQuery(
+    () => api.releases.diff(releaseId, compareToReleaseId),
+    [releaseId, compareToReleaseId],
+  );
 
   if (isLoading) return <Skeleton className="h-64" />;
   if (!data) return null;

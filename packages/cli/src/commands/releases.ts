@@ -137,7 +137,28 @@ export function registerReleasesCommands(program: Command): void {
     });
     const release = rows.find((r) => r.label === Number(opts.release));
     if (!release) fail(`No release #${opts.release} found in ${app.slug}/${channel.name}`);
-    return { client, release: release! };
+    return { client, app, channel, release: release! };
+  }
+
+  /** Resolves `--compare-to <label>` (optionally with `--compare-to-channel <name>`, defaulting
+   *  to the same channel as `--channel`) into a release id — for `diff`/`files`'s ability to
+   *  compare against ANY release of the app, e.g. a staging release vs. what's live in
+   *  production, not just the one the server would auto-pick. */
+  async function resolveCompareToReleaseId(
+    client: Awaited<ReturnType<typeof buildClient>>["client"],
+    app: Awaited<ReturnType<typeof resolveApp>>,
+    defaultChannelName: string | undefined,
+    compareToLabel: string | undefined,
+    compareToChannelName: string | undefined,
+  ): Promise<string | undefined> {
+    if (!compareToLabel) return undefined;
+    const channel = await resolveChannel(client, app.id, compareToChannelName ?? defaultChannelName);
+    const { releases: rows } = await client.get<{ releases: Release[] }>(`/channels/${channel.id}/releases`, {
+      limit: "200",
+    });
+    const release = rows.find((r) => r.label === Number(compareToLabel));
+    if (!release) fail(`No release #${compareToLabel} found in ${app.slug}/${channel.name}`);
+    return release!.id;
   }
 
   allowlist
@@ -317,10 +338,13 @@ export function registerReleasesCommands(program: Command): void {
     .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
     .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
     .requiredOption("--release <label>", "Release label")
+    .option("--compare-to <label>", "Diff against this release instead of the one the server would auto-pick")
+    .option("--compare-to-channel <name>", "Channel of --compare-to, if different from --channel (e.g. comparing against production from staging)")
     .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
-    .action(async (opts: ReleaseSelectorOpts) => {
-      const { client, release } = await resolveReleaseByLabel(opts);
-      const diff = await client.get<DiffResponse>(`/releases/${release.id}/diff`);
+    .action(async (opts: ReleaseSelectorOpts & { compareTo?: string; compareToChannel?: string }) => {
+      const { client, app, channel, release } = await resolveReleaseByLabel(opts);
+      const compareTo = await resolveCompareToReleaseId(client, app, channel.name, opts.compareTo, opts.compareToChannel);
+      const diff = await client.get<DiffResponse>(`/releases/${release.id}/diff`, compareTo ? { compareTo } : undefined);
 
       if (!diff.available) {
         console.log(pc.dim(diff.reason ?? "No diff available for this release."));
@@ -353,10 +377,13 @@ export function registerReleasesCommands(program: Command): void {
     .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
     .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
     .requiredOption("--release <label>", "Release label")
+    .option("--compare-to <label>", "Diff against this release instead of the one the server would auto-pick")
+    .option("--compare-to-channel <name>", "Channel of --compare-to, if different from --channel (e.g. comparing against production from staging)")
     .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
-    .action(async (opts: ReleaseSelectorOpts) => {
-      const { client, release } = await resolveReleaseByLabel(opts);
-      const diff = await client.get<DiffResponse>(`/releases/${release.id}/diff`);
+    .action(async (opts: ReleaseSelectorOpts & { compareTo?: string; compareToChannel?: string }) => {
+      const { client, app, channel, release } = await resolveReleaseByLabel(opts);
+      const compareTo = await resolveCompareToReleaseId(client, app, channel.name, opts.compareTo, opts.compareToChannel);
+      const diff = await client.get<DiffResponse>(`/releases/${release.id}/diff`, compareTo ? { compareTo } : undefined);
 
       if (!diff.available) {
         console.log(pc.dim(diff.reason ?? "No diff available for this release."));

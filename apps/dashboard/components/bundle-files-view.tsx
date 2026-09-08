@@ -61,8 +61,11 @@ function FileSection({ file, defaultOpen }: { file: BundleDiffFile; defaultOpen:
  * split works and its honest limitations (module ids aren't guaranteed stable across builds
  * without a source map — a `filesNote` from the server surfaces when that looks likely).
  */
-export function BundleFilesView({ releaseId }: { releaseId: string }) {
-  const { data, isLoading } = useApiQuery(() => api.releases.diff(releaseId), [releaseId]);
+export function BundleFilesView({ releaseId, compareToReleaseId }: { releaseId: string; compareToReleaseId?: string }) {
+  const { data, isLoading } = useApiQuery(
+    () => api.releases.diff(releaseId, compareToReleaseId),
+    [releaseId, compareToReleaseId],
+  );
 
   if (isLoading) return <Skeleton className="h-64" />;
   if (!data) return null;

@@ -411,6 +411,134 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(afterTick.body.release.rolloutPercentage).toBe(percentageAtCancel);
   });
 
+  it("manual rollback immediately cancels an active ramp, and a later tick can't revive it", async () => {
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("ramp-then-rollback"),
+    });
+    const releaseId = created.body.release.id;
+    const start = await jsonRequest(`/api/v1/releases/${releaseId}/ramp`, {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({ targetPercentage: 100, durationMs: HOUR_MS }),
+    });
+    const startedAt = new Date(start.body.release.rampStartedAt);
+
+    // Roll back while the ramp is still (in wall-clock terms) only halfway done.
+    const rollback = await jsonRequest(`/api/v1/releases/${releaseId}/rollback`, { method: "POST", token: ctx.token });
+    expect(rollback.status).toBe(200);
+    expect(rollback.body.release.status).toBe("rolled_back");
+    expect(rollback.body.release.rolloutPercentage).toBe(0);
+    // The bug this fixes: previously nothing cleared these, so a rolled-back release still looked
+    // "ramping" and the next tick would recompute a fresh (non-zero) rolloutPercentage for it.
+    expect(rollback.body.release.rampStartedAt).toBeNull();
+    expect(rollback.body.release.rampFromPercentage).toBeNull();
+
+    // A tick landing well inside the ramp's original duration must be a complete no-op here.
+    await runRolloutRampTick(new Date(startedAt.getTime() + HOUR_MS / 2));
+    const afterTick = await jsonRequest(`/api/v1/releases/${releaseId}`, { token: ctx.token });
+    expect(afterTick.body.release.rolloutPercentage).toBe(0);
+    expect(afterTick.body.release.status).toBe("rolled_back");
+  });
+
+  it("pausing a release with an active ramp cancels the ramp immediately", async () => {
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("ramp-then-pause"),
+    });
+    const releaseId = created.body.release.id;
+    await jsonRequest(`/api/v1/releases/${releaseId}/ramp`, {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({ targetPercentage: 100, durationMs: HOUR_MS }),
+    });
+
+    const paused = await jsonRequest(`/api/v1/releases/${releaseId}`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ status: "paused" }),
+    });
+    expect(paused.body.release.status).toBe("paused");
+    expect(paused.body.release.rampStartedAt).toBeNull();
+  });
+
+  it("a manual rollout-percentage change cancels an active ramp, so the next tick can't overwrite it", async () => {
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("ramp-then-manual-percentage"),
+    });
+    const releaseId = created.body.release.id;
+    const start = await jsonRequest(`/api/v1/releases/${releaseId}/ramp`, {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({ targetPercentage: 50, durationMs: HOUR_MS }),
+    });
+    const startedAt = new Date(start.body.release.rampStartedAt);
+
+    // The dashboard's "Promote to 100%" button does exactly this: a direct rolloutPercentage
+    // write, independent of whatever ramp math would otherwise be in flight.
+    const manual = await jsonRequest(`/api/v1/releases/${releaseId}`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ rolloutPercentage: 100 }),
+    });
+    expect(manual.body.release.rolloutPercentage).toBe(100);
+    expect(manual.body.release.rampStartedAt).toBeNull();
+
+    // Without this fix, a tick here would recompute the ramp's own (lower) percentage and
+    // silently undo the operator's manual override.
+    await runRolloutRampTick(new Date(startedAt.getTime() + HOUR_MS / 2));
+    const afterTick = await jsonRequest(`/api/v1/releases/${releaseId}`, { token: ctx.token });
+    expect(afterTick.body.release.rolloutPercentage).toBe(100);
+  });
+
+  it("crash-triggered auto-rollback cancels an active ramp too", async () => {
+    await jsonRequest(`/api/v1/apps/${ctx.appId}/auto-rollback-config`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ minSampleSize: 2, crashRateThreshold: 0.5 }),
+    });
+
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("ramp-then-crash-rollback"),
+    });
+    const releaseId = created.body.release.id;
+    const start = await jsonRequest(`/api/v1/releases/${releaseId}/ramp`, {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({ targetPercentage: 100, durationMs: HOUR_MS }),
+    });
+    const startedAt = new Date(start.body.release.rampStartedAt);
+
+    const apiKey = await deviceApiKeyFor(ctx);
+    for (let i = 0; i < 2; i++) {
+      await app.request("/api/v1/report-status", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-beacon-key": apiKey },
+        body: JSON.stringify({
+          appId: ctx.appId,
+          deviceId: `ramp-crash-device-${i}`,
+          releaseId,
+          event: "crash_detected",
+        }),
+      });
+    }
+
+    const afterCrash = await jsonRequest(`/api/v1/releases/${releaseId}`, { token: ctx.token });
+    expect(afterCrash.body.release.status).toBe("rolled_back");
+    expect(afterCrash.body.release.rolloutPercentage).toBe(0);
+    expect(afterCrash.body.release.rampStartedAt).toBeNull();
+
+    await runRolloutRampTick(new Date(startedAt.getTime() + HOUR_MS * 2));
+    const afterTick = await jsonRequest(`/api/v1/releases/${releaseId}`, { token: ctx.token });
+    expect(afterTick.body.release.rolloutPercentage).toBe(0);
+  });
+
   it("per-app auto-rollback config overrides the global default", async () => {
     const patch = await jsonRequest(`/api/v1/apps/${ctx.appId}/auto-rollback-config`, {
       method: "PATCH",
@@ -695,6 +823,71 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(diff.status).toBe(200);
     expect(diff.body.available).toBe(false);
     expect(diff.body.reason).toMatch(/git checkout/i);
+  });
+
+  it("?compareTo lets a release diff against ANY release of the same app, not just the auto-picked one", async () => {
+    const staging = await jsonRequest(`/api/v1/channels/${ctx.stagingChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("staging-compare-target"),
+    });
+    const production = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("production-compare-source"),
+    });
+
+    // Without compareTo: auto-picks the immediately preceding release in the SAME channel —
+    // whatever that happens to be for this shared test context, it is never the staging release
+    // above, since auto-pick never crosses channels.
+    const auto = await jsonRequest(`/api/v1/releases/${production.body.release.id}/diff`, { token: ctx.token });
+    expect(auto.body.comparedToReleaseId).not.toBe(staging.body.release.id);
+
+    // With compareTo: explicitly diffs against the staging release instead — a real cross-channel
+    // comparison ("what's different between staging and production") the auto-pick can't do.
+    const explicit = await jsonRequest(
+      `/api/v1/releases/${production.body.release.id}/diff?compareTo=${staging.body.release.id}`,
+      { token: ctx.token },
+    );
+    expect(explicit.status).toBe(200);
+    expect(explicit.body.available).toBe(true);
+    expect(explicit.body.comparedToReleaseId).toBe(staging.body.release.id);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hunks: any[] = explicit.body.hunks;
+    const allText = hunks.flatMap((h) => h.lines.flatMap((l: any) => l.segments.map((s: any) => s.text))).join(""); // eslint-disable-line @typescript-eslint/no-explicit-any
+    expect(allText).toMatch(/staging-compare-target|production-compare-source/);
+  });
+
+  it("?compareTo rejects a release belonging to a different app", async () => {
+    const production = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("cross-app-guard"),
+    });
+    const otherApp = await jsonRequest("/api/v1/apps", {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({
+        name: "Other App For Compare Guard",
+        slug: `test-compare-guard-${Date.now()}`,
+        platform: "android",
+        bundleId: "com.test.compareguard",
+      }),
+    });
+    const otherChannels = await jsonRequest(`/api/v1/apps/${otherApp.body.app.id}/channels`, { token: ctx.token });
+    const otherProduction = otherChannels.body.channels.find((c: { name: string }) => c.name === "production");
+    const otherRelease = await jsonRequest(`/api/v1/channels/${otherProduction.id}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("cross-app-guard-other"),
+    });
+
+    const rejected = await jsonRequest(
+      `/api/v1/releases/${production.body.release.id}/diff?compareTo=${otherRelease.body.release.id}`,
+      { token: ctx.token },
+    );
+    expect(rejected.status).toBe(400);
   });
 
   it("diff is unavailable for the first release in a channel — nothing to compare against", async () => {

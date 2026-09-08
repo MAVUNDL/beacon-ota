@@ -13,7 +13,27 @@ import { computeRampedPercentage, isRampComplete } from "@beacon/core";
  * - `startRolloutRampScheduler(intervalMs)`: the actual `setInterval` wrapper, called once from
  *   `index.ts` — guarded by the same `isMainModule` check that guards `serve()`, so importing
  *   `app` for integration tests never also starts a real background interval nothing asked for.
+ *
+ * **Fixed real gap**: a ramp used to keep climbing (or a stale tick could re-apply its last
+ * computed percentage) even after the release it belonged to had already been rolled back —
+ * manually, or by the crash-rate auto-rollback in `deviceApi.ts` — or paused. None of those three
+ * write sites knew a ramp existed, so nothing ever told the scheduler to stop. Every tick now
+ * checks the release's *current* status first and cancels the ramp outright the moment it isn't
+ * "active" anymore, rather than blindly trusting that ramp fields being set means the ramp should
+ * keep running. `clearRampFields` below is also called directly at each rollback/pause site for
+ * immediate effect — the dashboard shouldn't have to wait up to `intervalMs` to stop showing a
+ * ramp that's already meaningless.
  */
+
+/** The four ramp fields, cleared together — same shape `POST/DELETE /releases/:id/ramp` already
+ *  use, pulled out so every place that can end a ramp (an operator cancelling it, a ramp
+ *  completing, or a release leaving "active" status) shares one definition. */
+export const CLEARED_RAMP_FIELDS = {
+  rampFromPercentage: null,
+  rampToPercentage: null,
+  rampDurationMs: null,
+  rampStartedAt: null,
+} as const;
 
 export async function runRolloutRampTick(now: Date = new Date()): Promise<void> {
   const ramping = await db.query.releases.findMany({
@@ -25,6 +45,15 @@ export async function runRolloutRampTick(now: Date = new Date()): Promise<void> 
     // (below, or DELETE /ramp) — `rampStartedAt IS NOT NULL` in the WHERE above is the only one
     // that needs checking, but TypeScript can't know that from the query alone, hence the guard.
     if (release.rampFromPercentage == null || release.rampToPercentage == null || release.rampDurationMs == null || release.rampStartedAt == null) {
+      continue;
+    }
+
+    // A ramp only makes sense while its release is actively rolling out. Something else — a
+    // manual pause, a manual rollback, or a crash-triggered auto-rollback — may have moved it away
+    // from "active" since the ramp started; if so, cancel the ramp instead of computing (and
+    // persisting) a new percentage for a release nobody wants climbing anymore.
+    if (release.status !== "active") {
+      await db.update(releases).set(CLEARED_RAMP_FIELDS).where(eq(releases.id, release.id));
       continue;
     }
 
@@ -41,9 +70,7 @@ export async function runRolloutRampTick(now: Date = new Date()): Promise<void> 
       .update(releases)
       .set({
         rolloutPercentage: nextPercentage,
-        ...(complete
-          ? { rampFromPercentage: null, rampToPercentage: null, rampDurationMs: null, rampStartedAt: null }
-          : {}),
+        ...(complete ? CLEARED_RAMP_FIELDS : {}),
       })
       .where(eq(releases.id, release.id));
   }
