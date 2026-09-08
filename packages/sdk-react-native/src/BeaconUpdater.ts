@@ -121,14 +121,19 @@ class BeaconUpdaterClient {
 
     let subscription: EventSubscription | null = null;
     if (onProgress) {
-      subscription = this.getEmitter().addListener(
-        NativeEvents.DOWNLOAD_PROGRESS,
-        (event: { requestId: string; bytesWritten: number; contentLength: number }) => {
-          if (event.requestId !== requestId) return;
-          const fraction = event.contentLength > 0 ? event.bytesWritten / event.contentLength : -1;
-          onProgress({ bytesWritten: event.bytesWritten, contentLength: event.contentLength, fraction });
-        },
-      );
+      const listener = (event: { requestId: string; bytesWritten: number; contentLength: number }) => {
+        if (event.requestId !== requestId) return;
+        const fraction = event.contentLength > 0 ? event.bytesWritten / event.contentLength : -1;
+        onProgress({ bytesWritten: event.bytesWritten, contentLength: event.contentLength, fraction });
+      };
+      // `NativeEventEmitter#addListener`'s parameter type has tightened across RN versions (this
+      // package's peerDependency range is ">=0.73.0"); RN 0.87's typings want
+      // `(...args: readonly Object[]) => unknown`, which a concretely-typed listener can never
+      // satisfy structurally. The cast is safe: this event's real payload shape is fixed by what
+      // the native module actually emits (see BeaconUpdaterModule.kt/BeaconUpdater.swift's
+      // `emitProgress`), not by whatever a given RN version's ambient types claim. Found by
+      // typechecking against a real RN 0.87 app, not assumed.
+      subscription = this.getEmitter().addListener(NativeEvents.DOWNLOAD_PROGRESS, listener as never);
     }
 
     await this.reportStatusSafe({ deviceId, releaseId: update.id, event: "download_start" });
