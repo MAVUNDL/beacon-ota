@@ -21,7 +21,20 @@ app.get("/health", (c) => c.json({ ok: true, service: "beacon-server" }));
 
 // Local-fs storage driver serves uploaded bundles/patches straight off disk in dev; point
 // BEACON_LOCAL_PUBLIC_BASE_URL at this route (see packages/providers/src/localFs.ts).
-app.use("/storage/*", serveStatic({ root: process.env.BEACON_LOCAL_STORAGE_DIR ?? "./.beacon-storage" }));
+//
+// FIX: without `rewriteRequestPath`, serveStatic serves `root + request.path` verbatim — for a
+// request to "/storage/<key>" that means looking up "<root>/storage/<key>", but uploaded files
+// live at "<root>/<key>" (no nested "storage" folder; LocalFsProvider.upload() writes there
+// directly). Every download 404'd until this was caught by an actual device trying to fetch a
+// real uploaded bundle — uploads themselves never exercised this path, so nothing before this
+// point had ever actually served a file back out.
+app.use(
+  "/storage/*",
+  serveStatic({
+    root: process.env.BEACON_LOCAL_STORAGE_DIR ?? "./.beacon-storage",
+    rewriteRequestPath: (path) => path.replace(/^\/storage/, ""),
+  }),
+);
 
 const api = new Hono();
 
