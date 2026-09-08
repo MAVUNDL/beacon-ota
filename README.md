@@ -206,6 +206,20 @@ webhook was verified against a real local HTTP server asserting the exact JSON p
 manual and a crash-triggered rollback. Full narrative in `packages/sdk-react-native/README.md`'s
 "Configurable crash-rate threshold, webhook notifications, and scheduled rollout ramp" section.
 
+An eighth pass answered the literal question "what exactly did we change": a new "Changes" tab
+(dashboard) / `beacon releases diff` (CLI) computes a real, human-readable text diff between a
+release's bundle and the one it's compared against — genuinely different from the existing
+`diffUrl`, which is a compressed binary patch meant for a device to apply, not for a person to
+read. Word-level, not line-level (a real minified Metro bundle collapses to a handful of very long
+lines, so line diffing would just say "everything changed"), and reaching for a small trusted
+dependency (`diff`) rather than hand-rolling a Myers-diff implementation — this is an inspection
+tool, not the product's core differentiator the way the binary patch codec is. Verified live on
+two real, independently-minified ~1 MB Metro bundles from this session's own demo app: the diff
+correctly isolated the *exact* real change — a banner color (`#0d9488` → `#ea580c`) and a banner
+string (`"VERSION 15 (GOOD)"` → `"VERSION RAMP TEST"`) — highlighted in red/green inline within
+roughly 890,000 characters of correctly-identified unchanged surrounding code, confirmed both via
+the CLI's colorized terminal output and the dashboard's new tab in a real browser.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via

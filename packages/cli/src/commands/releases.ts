@@ -241,4 +241,58 @@ export function registerReleasesCommands(program: Command): void {
       const { release: updated } = await client.delete<{ release: Release }>(`/releases/${release.id}/ramp`);
       console.log(pc.green(`✔ Ramp cancelled. Release #${updated.label} stays at ${updated.rolloutPercentage}%.`));
     });
+
+  // -----------------------------------------------------------------------------------------
+  // Human-readable bundle diff — "what exactly changed" between a release and the one it's
+  // compared against, as real text, not the compressed binary patch devices download. See
+  // packages/server/src/lib/bundleDiff.ts for the full rationale.
+  // -----------------------------------------------------------------------------------------
+  interface DiffHunk {
+    type: "add" | "remove" | "context";
+    value: string;
+  }
+  interface DiffResponse {
+    comparedToLabel: number | null;
+    available: boolean;
+    reason?: string;
+    stats?: { charsAdded: number; charsRemoved: number };
+    hunks?: DiffHunk[];
+  }
+
+  const MAX_CONTEXT_CHARS = 160;
+  /** Long unchanged runs (a real minified bundle can be almost entirely "context" around a small
+   *  change) are truncated for terminal display — the dashboard's diff view shows the full thing,
+   *  scrollably; a terminal has no such luxury. */
+  function truncateContext(value: string): string {
+    if (value.length <= MAX_CONTEXT_CHARS) return value;
+    const half = Math.floor(MAX_CONTEXT_CHARS / 2);
+    return `${value.slice(0, half)}${pc.italic(` …[${value.length - MAX_CONTEXT_CHARS} chars unchanged]… `)}${value.slice(-half)}`;
+  }
+
+  releases
+    .command("diff")
+    .description("Show a human-readable diff between a release and the one it's compared against (GET /releases/:id/diff)")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: ReleaseSelectorOpts) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      const diff = await client.get<DiffResponse>(`/releases/${release.id}/diff`);
+
+      if (!diff.available) {
+        console.log(pc.dim(diff.reason ?? "No diff available for this release."));
+        return;
+      }
+
+      console.log(pc.bold(`Release #${release.label} vs #${diff.comparedToLabel}`));
+      console.log(pc.green(`+${diff.stats!.charsAdded}`) + " " + pc.red(`-${diff.stats!.charsRemoved}`) + pc.dim(" characters"));
+      console.log();
+      for (const hunk of diff.hunks!) {
+        if (hunk.type === "add") process.stdout.write(pc.bgGreen(pc.black(hunk.value)));
+        else if (hunk.type === "remove") process.stdout.write(pc.bgRed(pc.black(hunk.value)));
+        else process.stdout.write(pc.dim(truncateContext(hunk.value)));
+      }
+      console.log();
+    });
 }

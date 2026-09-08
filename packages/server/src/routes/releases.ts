@@ -9,6 +9,7 @@ import { storage } from "../lib/storage.js";
 import { autoHealRollback, copyReleaseIntoChannel } from "../lib/releaseRecovery.js";
 import { addToAllowlist, getAllowlistedDeviceIds, removeFromAllowlist } from "../lib/rolloutRules.js";
 import { notifyRollback } from "../lib/webhooks.js";
+import { computeBundleDiff, findComparisonRelease } from "../lib/bundleDiff.js";
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount patterns
 // ("/channels/*", "/releases/*") directly on the top-level app — see index.ts's comment for why
@@ -300,6 +301,38 @@ releaseRoutes.get("/releases/:releaseId/analytics", async (c) => {
       crashCount,
       crashRate,
     },
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Human-readable bundle diff — "what exactly did we change" between this release and the one it
+// shipped after, as an actual text diff of the bundle content, not the compressed binary patch
+// `diffUrl` already stores for devices to apply. See packages/server/src/lib/bundleDiff.ts for
+// the full rationale (word-level diffing, why a small trusted dep instead of hand-rolling one,
+// and the honest limitation around minified output amplifying apparent diff size).
+// ---------------------------------------------------------------------------
+
+releaseRoutes.get("/releases/:releaseId/diff", async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  const comparedTo = await findComparisonRelease(owned.release);
+  if (!comparedTo) {
+    return c.json({
+      releaseId: owned.release.id,
+      comparedToReleaseId: null,
+      comparedToLabel: null,
+      available: false,
+      reason: "This is the first release in this channel — nothing to compare against.",
+    });
+  }
+
+  const result = await computeBundleDiff(owned.app.id, owned.release, comparedTo);
+  return c.json({
+    releaseId: owned.release.id,
+    comparedToReleaseId: comparedTo.id,
+    comparedToLabel: comparedTo.label,
+    ...result,
   });
 });
 

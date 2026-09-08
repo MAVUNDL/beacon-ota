@@ -252,6 +252,19 @@ export const api = {
           method: "DELETE",
         }),
     },
+    // Human-readable text diff between a release and the one it's compared against — genuinely
+    // different from the compressed binary patch a device downloads (that answers "how many
+    // bytes"; this answers "what code"). See packages/server/src/lib/bundleDiff.ts.
+    diff: (releaseId: string) =>
+      request<{
+        releaseId: string;
+        comparedToReleaseId: string | null;
+        comparedToLabel: number | null;
+        available: boolean;
+        reason?: string;
+        stats?: { charsAdded: number; charsRemoved: number };
+        hunks?: { type: "add" | "remove" | "context"; value: string }[];
+      }>(`/releases/${releaseId}/diff`),
     analytics: (releaseId: string) =>
       request<{
         releaseId: string;

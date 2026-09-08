@@ -683,6 +683,48 @@ bind a port and collide with a real running dev server; `packages/db/src/client.
 `closeDb()` to close the shared connection pool, without which `vitest run` hangs after tests finish
 instead of exiting (an open `postgres` socket is a real Node event-loop handle).
 
+## Human-readable bundle diff — "what exactly did we change"
+
+Every release already stored two things about how it differs from the last one: `bundleUrl` (the
+full bytes) and `diffUrl` (`@beacon/core`'s `createBundleDiff` — a compressed COPY/INSERT *binary*
+patch a device downloads and applies). Neither answers "what code actually changed" for a human
+looking at the dashboard — `diffUrl` answers "how many bytes does a device need", and decoding it
+by hand means implementing brotli + the Beacon Delta Format v1 op stream just to read a diff.
+Nothing before this let anyone actually see the change.
+
+`GET /releases/:releaseId/diff` (CLI: `beacon releases diff`; dashboard: a new "Changes" tab on
+the release detail page) fetches both this release's bundle and the one it's compared against
+(the release its own binary patch already targets, falling back to the immediately preceding
+release in the channel) and computes a real text diff — `packages/server/src/lib/bundleDiff.ts`.
+
+**Word-level, not line-level, and deliberately reaching for a small trusted dependency (the `diff`
+package) instead of hand-rolling a Myers-diff implementation** — this is a diagnostic/inspection
+tool, not the product's core differentiator the way the binary patch codec is, so the tradeoff
+that favored "from scratch" for `delta.ts` doesn't apply here. Line-based diffing was tried first
+and rejected: a real `--dev false` Metro bundle is minified into one or a handful of very long
+lines, so a line diff would just report "the entire file changed" for almost any real edit.
+
+**Verified live end to end on real, independently-minified ~1 MB Metro bundles** (not synthetic
+fixtures — the actual release-mode output from this session's demo app), via both the CLI and the
+dashboard's new "Changes" tab: comparing two real releases whose only source difference was a
+banner color and a banner string correctly surfaced *exactly* `"#0d9488"` → `"#ea580c"` and
+`"VERSION 15 (GOOD)"` → `"VERSION RAMP TEST"` as the changed spans, in red/green, inline within
+~890,000 characters of correctly-identified unchanged context (truncated for display — the CLI
+and the dashboard both collapse long unchanged runs with a `[N chars unchanged]` marker, the same
+way `git diff` limits context, since showing the whole unchanged blob would be less useful, not
+more). The honest caveat, visible in that same real output: independently-minified builds also
+show some inevitable variable-rename noise (e.g. two short identifiers swapping which minified
+name they got) alongside the real change — this answers "what bytes changed and where", not "what
+would the diff look like before minification", since no build artifact here retains that.
+
+Integration-tested too: a release with a known small change against a large shared padding prefix
+correctly puts only the changed word in added/removed hunks and leaves an *adjacent, deliberately
+similar* token (`-world` in `hello-world` vs `goodbye-world`) in unchanged context — proving
+word-level precision, not just "some diff came back". Also covers the "first release in a
+channel" case (nothing to compare against, reported as `available: false` with a reason) and the
+this-release-is-too-large-to-diff-in-a-browser-tab cap (2 MB per side, generous for this project's
+demo bundles, tunable if a real bundle needs more headroom).
+
 ## Configurable crash-rate threshold, webhook notifications, and scheduled rollout ramp
 
 Three more gaps closed in the same pass, all server-side (`packages/db/src/schema.ts` gained

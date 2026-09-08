@@ -480,6 +480,69 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("computes a real human-readable word diff between a release and its predecessor", async () => {
+    const before = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("hello-world"),
+    });
+    const after = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("goodbye-world"),
+    });
+
+    const diff = await jsonRequest(`/api/v1/releases/${after.body.release.id}/diff`, { token: ctx.token });
+    expect(diff.status).toBe(200);
+    expect(diff.body.available).toBe(true);
+    expect(diff.body.comparedToReleaseId).toBe(before.body.release.id);
+    expect(diff.body.comparedToLabel).toBe(before.body.release.label);
+    expect(diff.body.stats.charsAdded).toBeGreaterThan(0);
+    expect(diff.body.stats.charsRemoved).toBeGreaterThan(0);
+
+    // Prove this is a genuine, word-precise diff of real content, not a placeholder or a
+    // whole-file "everything changed" blob. "hello-world" vs "goodbye-world" share the "-world"
+    // token exactly, so a correct word-level diff puts ONLY "hello"/"goodbye" in the
+    // added/removed hunks and "-world" (plus the large shared padding prefix) in unchanged
+    // context — a cruder line-or-file-level diff would instead flag the entire line as changed.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hunks: any[] = diff.body.hunks;
+    const removedText = hunks.filter((h) => h.type === "remove").map((h) => h.value).join("");
+    const addedText = hunks.filter((h) => h.type === "add").map((h) => h.value).join("");
+    const contextText = hunks.filter((h) => h.type === "context").map((h) => h.value).join("");
+    expect(removedText).toContain("hello");
+    expect(addedText).toContain("goodbye");
+    expect(contextText).toContain("-world"); // precisely NOT flagged as changed — proves word-level precision
+    expect(contextText).toContain("xxxx"); // the shared padding prefix from releaseBundle()
+  });
+
+  it("diff is unavailable for the first release in a channel — nothing to compare against", async () => {
+    const createApp = await jsonRequest("/api/v1/apps", {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({
+        name: "Diff Solo App",
+        slug: `test-diff-solo-${Date.now()}`,
+        platform: "android",
+        bundleId: "com.test.diffsolo",
+      }),
+    });
+    const channels = await jsonRequest(`/api/v1/apps/${createApp.body.app.id}/channels`, { token: ctx.token });
+    const production = channels.body.channels.find((c: { name: string }) => c.name === "production");
+
+    const onlyRelease = await jsonRequest(`/api/v1/channels/${production.id}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("solo-for-diff"),
+    });
+
+    const diff = await jsonRequest(`/api/v1/releases/${onlyRelease.body.release.id}/diff`, { token: ctx.token });
+    expect(diff.status).toBe(200);
+    expect(diff.body.available).toBe(false);
+    expect(diff.body.comparedToReleaseId).toBeNull();
+    expect(diff.body.reason).toMatch(/first release/i);
+  });
 });
 
 /** Device-facing routes are authenticated by API key, not the dashboard session — mints a real
