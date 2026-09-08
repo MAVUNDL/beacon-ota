@@ -61,10 +61,13 @@ releaseRoutes.get("/channels/:channelId/releases", async (c) => {
   return c.json({ releases: rows.map(withAuthorName) });
 });
 
-// 512 KB is generous for a real OTA-sized change (a handful of files, tens to low hundreds of
-// lines) while bounding the worst case of an oversized local diff riding along on every future
-// fetch of this release — see sourceDiff.ts's doc comment for the full rationale.
-const MAX_SOURCE_PATCH_BYTES = 512 * 1024;
+// 1 MB — generous for a real OTA-sized change (a handful of files) while bounding the worst case
+// of an oversized local diff riding along on every future fetch of this release. Sized for
+// *full-file* context, not just a few lines around each change (the CLI captures the whole file
+// per changed path so it's fully scrollable, not a fragment — see deploy.ts's
+// FULL_FILE_CONTEXT_LINES and sourceDiff.ts's doc comment for the full rationale). Keep this in
+// lockstep with the CLI's own client-side cap (packages/cli/src/commands/deploy.ts).
+const MAX_SOURCE_PATCH_BYTES = 1024 * 1024;
 
 const CreateReleaseSchema = z.object({
   targetAppVersion: z.string().default("*"),

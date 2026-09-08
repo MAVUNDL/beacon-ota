@@ -12,9 +12,14 @@ import { buildHunkLines, type BundleDiffHunkGroup } from "./bundleDiff.js";
  * calls home"). Instead, `beacon deploy` computes a real `git diff` **locally**, in the checkout
  * it's already run from, at the moment of deploy — the exact same source tree the bundle was just
  * built from — and uploads the resulting unified diff text alongside the bundle
- * (`packages/cli/src/commands/deploy.ts`). This module just parses that stored text back into the
- * same hunk/line/segment shape `bundleDiff.ts` already renders, so the dashboard's "Source" tab
- * and "Changes"/"Files" tabs share one rendering component.
+ * (`packages/cli/src/commands/deploy.ts`). Captured with full-file context (not just a few lines
+ * around each change, the way `bundleDiff.ts`'s whole-bundle/module diffs work), so each changed
+ * file comes through as its complete, scrollable content with the real edit highlighted in
+ * place — real feedback on an earlier cut of this feature was that a windowed snippet wasn't
+ * enough to tell "does the rest of the file still make sense" without seeing all of it. This
+ * module just parses that stored text back into the same hunk/line/segment shape `bundleDiff.ts`
+ * already renders, so the dashboard's "Source" tab and "Changes"/"Files" tabs share one rendering
+ * component.
  *
  * Deliberately no beautify step here, unlike `bundleDiff.ts`: this is already real, human-authored
  * source — running a JS beautifier over genuine TSX would be pointless at best and could mangle

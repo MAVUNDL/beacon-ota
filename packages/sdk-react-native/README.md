@@ -828,11 +828,27 @@ statements, and the exact same two edits highlighted at the word level. This is 
 different artifact from every other diff view in this project: the *only* one that shows what a
 person actually typed.
 
+**Full-file context, not a windowed snippet.** Real follow-up feedback on the first cut of this
+feature: seeing only a `git diff`-default few lines around each change (the same convention
+`bundleDiff.ts`'s whole-bundle/module diffs use) wasn't enough to tell whether the rest of the file
+still made sense — there was no way to scroll through the complete file. Fixed by having
+`beacon deploy` run `git diff --unified=<a very large number>` (`FULL_FILE_CONTEXT_LINES` in
+`deploy.ts`) instead of git's small default context, which folds each changed file's *entire*
+content into one hunk — the real edit highlighted in place, everything else genuinely unchanged
+context, scrollable top to bottom like a normal file view. Re-verified live on the same repository
+with a third commit: `App.tsx`'s diff now reports `@@ -1,15 +1,15 @@` — line 1 through the file's
+actual last line — and the dashboard box scrolls through all 16 rendered lines (15 source + the
+line-count caption) with the one changed line highlighted in the middle, exactly where it is in
+the real file.
+
 **Honest limitation, stated up front**: this only exists when `beacon deploy` runs inside a real
 git checkout *and* the previous release's commit is still reachable locally — a shallow CI clone
 (`actions/checkout` defaults to depth 1) commonly won't have it. `computeSourceDiff` reports this
 plainly (`available: false` with a specific reason) rather than showing nothing unexplained; fixing
-it in CI is a one-line `fetch-depth: 0` (or a large-enough depth) in the checkout step.
+it in CI is a one-line `fetch-depth: 0` (or a large-enough depth) in the checkout step. Full-file
+context also means the existing 512 KB attach cap was tight for anything beyond a couple of small
+files, so it's now 1 MB (`MAX_SOURCE_PATCH_BYTES`, kept in lockstep between the CLI and the server)
+— still bounded, just sized for whole files rather than fragments.
 
 ## Configurable crash-rate threshold, webhook notifications, and scheduled rollout ramp
 
