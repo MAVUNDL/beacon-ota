@@ -75,6 +75,15 @@ app.onError((err, c) => {
 
 serve({ fetch: app.fetch, port: env.PORT }, (info) => {
   console.log(`Beacon server listening on http://localhost:${info.port}`);
+  // Logged explicitly because a real session lost real time to this exact misconfiguration: if
+  // this process was started with a bare `tsx watch src/index.ts` instead of the `dev`/`start`
+  // script's `--env-file-if-exists=.env`, `.env` is silently never loaded and every generated
+  // download URL falls back to `localhost` — which an Android emulator (or any device on a
+  // different host) can never reach. Printing the effective value at boot makes a wrong one
+  // obvious immediately, instead of only surfacing as a device-side download failure later.
+  console.log(
+    `  BEACON_LOCAL_PUBLIC_BASE_URL = ${process.env.BEACON_LOCAL_PUBLIC_BASE_URL ?? "(unset — defaults to this server's own localhost URL)"}`,
+  );
 });
 
 export { app };

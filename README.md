@@ -152,6 +152,29 @@ appear in the table, removed them, and watched the table return to empty. ("Buck
 competitor video turned out to already be Beacon's `channels` — see `docs/feature-comparison.md`'s
 note on it rather than a new concept worth building.)
 
+A fifth pass built a genuinely new capability most OTA platforms (Stallion's own product tour
+included) don't have: **self-healing rollback**. Rolling a release back has always only changed
+what the server *offers* going forward — a device that already applied the bad release had no way
+back, since `check-for-update` only offers releases with a higher label than what's already
+installed, and the bad release's label was already the highest around. `POST /releases/:id/rollback`
+now automatically re-ships the last known-good release's exact bytes as a brand-new release at 100%
+rollout the moment it rolls something back — wired into both the operator-triggered path and the
+server's own crash-rate-triggered automatic rollback. Verified on a real emulator with no shortcuts:
+deployed a real **mandatory** broken release (auto-applied instantly, red banner, zero taps, via the
+`useBeaconUpdate()`-equivalent flow verified earlier), clicked "Rollback" in the real dashboard,
+and watched the still-broken device auto-detect the recovery release on its very next check — as a
+genuine 130-byte binary diff — download it, and boot back onto the last known-good banner, with no
+manual redeploy anywhere in the loop. The same pass also demonstrated `staging` and `production`
+channels are genuinely isolated (a staging-only release is invisible to a production-configured
+device) and then used `beacon releases promote` to ship that exact tested build to production with
+zero re-upload — the device picked it up as an ordinary diff-based update. It also caught one real
+operational bug along the way: a server process that had been restarted with a bare `tsx watch`
+instead of the `dev` script silently dropped `BEACON_LOCAL_PUBLIC_BASE_URL`, so devices got
+`ConnectException`s downloading an otherwise-correct release — fixed by restarting it correctly, and
+by making the server log its effective storage base URL at boot from now on so a wrong one is
+obvious immediately. Full narrative in `packages/sdk-react-native/README.md`'s "Self-healing
+rollback" and "Staging, then production" sections.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via

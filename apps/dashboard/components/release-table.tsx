@@ -39,8 +39,13 @@ export function ReleaseTable({
     if (!rollbackTarget) return;
     setIsRollingBack(true);
     try {
-      await api.releases.rollback(rollbackTarget.id);
-      toast.success(`Release #${rollbackTarget.label} rolled back`);
+      const { recoveryRelease } = await api.releases.rollback(rollbackTarget.id);
+      toast.success(
+        recoveryRelease
+          ? `Rolled back #${rollbackTarget.label} — self-healed as #${recoveryRelease.label}, ` +
+              "affected devices recover on their next check."
+          : `Release #${rollbackTarget.label} rolled back — no earlier release to auto-recover to.`,
+      );
       setRollbackTarget(null);
       onChanged();
     } catch (err) {

@@ -587,6 +587,78 @@ detail page. Verified live in a real browser: promoted release #11 from `product
 at 10% and landed on the new release (`#2` in staging) showing "promoted from another channel",
 the correct rollout, and a genuinely small recomputed diff (28 bytes) against staging's own history.
 
+## Self-healing rollback
+
+**The gap this closes**: in most OTA platforms (Beacon's own `PATCH`-based rollback included, until
+now), "rollback" only changes what the server *offers* to devices that haven't checked in yet.
+`check-for-update` only ever offers a release with `label > currentLabel` — a device that already
+applied the bad release has a `currentLabel` that's already higher than anything genuinely older,
+so there is nothing left to "roll back to" without a *new*, higher-labelled release to hand it.
+Concretely: an operator clicks "Rollback", feels reassured, and every device that already updated
+stays on the broken build indefinitely — until someone remembers to push a real fix.
+
+`POST /releases/:releaseId/rollback` now closes that gap itself. After marking the release
+`rolled_back`, it looks for the most recent still-`active` release in the *same* channel with a
+lower label — the last version known to be good — and, if its bundle is still in storage, re-ships
+its exact bytes as a brand-new release at 100% rollout (see `packages/server/src/lib/
+releaseRecovery.ts`'s `autoHealRollback`, sharing its bundle-copying core with `promote` — see
+below). Devices already stuck on the bad build see this as a completely ordinary update on their
+very next check and self-heal, with zero manual redeploy. The response's `recoveryRelease` field
+is `null` only when there's genuinely nothing to recover to (the channel's first-ever release was
+the one rolled back) or the last-good bundle is no longer in storage — the rollback itself always
+still succeeds either way. Wired into **both** rollback paths: an operator's manual click (dashboard
+or `beacon rollback`) and the server's own crash-rate-triggered automatic rollback
+(`deviceApi.ts`'s `crash_detected` handler) — a bad release doesn't care which mechanism caught it,
+so both self-heal identically. A `.returning()`-checked optimistic-concurrency guard on the
+crash-triggered path prevents two near-simultaneous crash reports from both creating a duplicate
+recovery release.
+
+**Verified live, on a real Android emulator, not just typechecked** — a genuine broken-mandatory-
+release-then-recovery loop, no shortcuts:
+1. Deployed a real **mandatory** release with a bright red "BROKEN" banner. The device auto-checked
+   on launch (no taps — see `useBeaconUpdate()` above), auto-downloaded, and auto-applied it with a
+   real forced process restart — the red banner appeared with zero user interaction, exactly the
+   `isMandatory` enforcement verified earlier in this README.
+2. Clicked "Rollback" in the real dashboard UI on the real running dev server. The response's
+   `recoveryRelease` came back non-null: a brand-new release re-shipping the last good build's exact
+   bytes, at 100% rollout.
+3. Relaunched the still-broken device (simulating its own next natural check-in, no special
+   handling): it auto-detected the recovery release as a completely ordinary update — in one pass
+   even as a genuine 130-byte binary diff, since the recovery release's bytes were close to what the
+   broken build already had on disk — downloaded, staged, and after one more relaunch **booted back
+   onto the last known-good banner**, all without a single manual redeploy.
+
+This same emulator pass also caught one real, live operational bug worth documenting rather than
+quietly working around: the server process serving requests at the time had been restarted at some
+point via a bare `tsx watch src/index.ts` instead of the `dev` script's `--env-file-if-exists=.env`
+— silently dropping `BEACON_LOCAL_PUBLIC_BASE_URL` back to a `localhost` default no emulator can
+reach, so real devices got a real `ConnectException` trying to download an otherwise-correct
+release. The fix (restart it via the actual `dev` script) was immediate, but to stop this from
+costing debugging time again, the server now logs its effective `BEACON_LOCAL_PUBLIC_BASE_URL` at
+startup (`packages/server/src/index.ts`) — a wrong value is now visible in the boot log itself,
+not just as a downstream device-side download failure minutes or hours later.
+
+## Staging, then production — what the two built-in channels actually do
+
+Every app is seeded with two channels, `production` and `staging` (`packages/server/src/routes/
+apps.ts`'s app-creation handler) — verified live to be genuinely isolated from each other, not just
+named differently: a release deployed to `staging` is invisible to a device configured for
+`channel: "production"` (`checkForUpdate()` only ever queries the one channel named in
+`BeaconUpdaterConfig.channel`) until it's explicitly promoted. Concretely demonstrated in the same
+emulator pass as the rollback recovery above:
+1. `beacon deploy --channel staging` shipped a release. The production-configured device's very
+   next auto-check found nothing new — proof the two channels don't leak into each other, not an
+   assumption from reading the code.
+2. `beacon releases promote --channel staging --to production` copied that *exact same signed
+   release* into `production` with zero re-upload (see "Promoting a release across channels" below).
+   The production device's next auto-check now found it immediately, as a genuine binary diff
+   against what it already had.
+
+This is the same "test in staging, ship the identical bytes to production" workflow Stallion's own
+product tour calls out as a headline feature (see `docs/feature-comparison.md`'s note on
+"buckets") — Beacon's version needs no separate upload step at promotion time, since `promote`
+already reuses the exact bytes rather than asking for a second upload.
+
 ## Per-app team members
 
 `GET/POST /apps/:appId/members`, `DELETE /apps/:appId/members/:userId` — additive, per-app

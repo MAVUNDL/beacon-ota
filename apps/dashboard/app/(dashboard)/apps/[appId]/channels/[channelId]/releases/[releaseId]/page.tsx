@@ -72,8 +72,18 @@ export default function ReleaseDetailPage() {
     if (!release) return;
     setIsRollingBack(true);
     try {
-      await api.releases.rollback(release.id);
-      toast.success(`Release #${release.label} rolled back`);
+      const { recoveryRelease } = await api.releases.rollback(release.id);
+      if (recoveryRelease) {
+        toast.success(
+          `Rolled back #${release.label} — self-healed as #${recoveryRelease.label} ` +
+            `(${recoveryRelease.rolloutPercentage}%). Affected devices recover on their next check.`,
+        );
+      } else {
+        toast.success(
+          `Release #${release.label} rolled back — no earlier release to auto-recover to, so ` +
+            "affected devices will stay on it until a new release is deployed.",
+        );
+      }
       setRollbackOpen(false);
       refetchAll();
     } catch (err) {

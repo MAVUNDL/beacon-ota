@@ -33,7 +33,25 @@ export function registerRollbackCommand(program: Command): void {
         releaseId = active.id;
       }
 
-      const { release } = await client.post<{ release: Release }>(`/releases/${releaseId}/rollback`);
+      const { release, recoveryRelease } = await client.post<{ release: Release; recoveryRelease: Release | null }>(
+        `/releases/${releaseId}/rollback`,
+      );
       console.log(pc.green(`✔ Rolled back release #${release.label} (status: ${release.status})`));
+      if (recoveryRelease) {
+        console.log(
+          pc.green(
+            `✔ Self-healed: release #${recoveryRelease.label} re-ships the last known-good bytes at ` +
+              `${recoveryRelease.rolloutPercentage}% — devices already on #${release.label} will pick it up ` +
+              "on their next check, no manual redeploy needed.",
+          ),
+        );
+      } else {
+        console.log(
+          pc.dim(
+            "No earlier active release to recover to (or its bundle is no longer in storage) — devices " +
+              `already on #${release.label} will stay there until a new release is deployed.`,
+          ),
+        );
+      }
     });
 }

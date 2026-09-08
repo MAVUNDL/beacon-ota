@@ -209,8 +209,13 @@ export const api = {
       releaseId: string,
       body: { rolloutPercentage?: number; status?: ReleaseStatus; description?: string },
     ) => request<{ release: Release }>(`/releases/${releaseId}`, { method: "PATCH", json: body }),
+    // `recoveryRelease` is non-null when a last-known-good release existed and its bundle was
+    // still in storage — see packages/server/src/lib/releaseRecovery.ts's `autoHealRollback` doc
+    // comment. Devices already on the rolled-back release pick it up on their next check.
     rollback: (releaseId: string) =>
-      request<{ release: Release }>(`/releases/${releaseId}/rollback`, { method: "POST" }),
+      request<{ release: Release; recoveryRelease: Release | null }>(`/releases/${releaseId}/rollback`, {
+        method: "POST",
+      }),
     // Copies an already-uploaded, already-signed release into a different channel of the same
     // app — no re-upload. See packages/server/src/routes/releases.ts's `promote` handler doc.
     promote: (releaseId: string, body: { targetChannelId: string; rolloutPercentage?: number }) =>

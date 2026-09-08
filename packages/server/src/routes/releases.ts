@@ -6,6 +6,7 @@ import { db, releases, deploymentEvents } from "@beacon/db";
 import { createBundleDiff, isValidRange, sha256Hex, signBundle } from "@beacon/core";
 import { decryptPrivateKey } from "../lib/masterKey.js";
 import { storage } from "../lib/storage.js";
+import { autoHealRollback, copyReleaseIntoChannel } from "../lib/releaseRecovery.js";
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount patterns
 // ("/channels/*", "/releases/*") directly on the top-level app — see index.ts's comment for why
@@ -188,29 +189,13 @@ releaseRoutes.patch("/releases/:releaseId", zValidator("json", UpdateReleaseSche
   return c.json({ release: updated });
 });
 
+type ReleaseRow = typeof releases.$inferSelect;
+
 const PromoteReleaseSchema = z.object({
   targetChannelId: z.string().uuid(),
   rolloutPercentage: z.number().int().min(0).max(100).optional(),
 });
 
-/**
- * Copies an already-uploaded, already-signed release into a *different* channel of the same app
- * — e.g. "this exact build passed staging, ship the identical bytes to production" — without
- * asking the caller to re-upload the bundle file. The signed artifact is what was actually tested;
- * re-uploading it under a different label would mean re-testing zero new bytes but still trusting
- * the CLI/CI pipeline to hand back the exact same file untouched. This endpoint removes that
- * re-upload step entirely: it fetches the source release's bundle straight from storage and
- * re-persists those same bytes under the target channel's own label sequence.
- *
- * What's genuinely NEW work here, not just copied: the binary diff (`@beacon/core/delta.ts`) is
- * always relative to the *target* channel's own previous release, which is very likely a
- * different lineage of bytes than the source channel's — so promoting can't simply also copy the
- * source's diff. `bundleHash` is recomputed too (not copied) as a cheap defensive check that the
- * bytes read back from storage are genuinely what they claim to be. `signature`, however, IS
- * copied verbatim: Ed25519 signatures are deterministic over the exact message bytes, and since
- * those bytes are unchanged, the original signature still verifies correctly on-device — the
- * client's Ed25519 check never even sees which channel it came from.
- */
 releaseRoutes.post("/releases/:releaseId/promote", zValidator("json", PromoteReleaseSchema), async (c) => {
   const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
@@ -229,67 +214,15 @@ releaseRoutes.post("/releases/:releaseId/promote", zValidator("json", PromoteRel
     );
   }
 
-  let sourceBundle: Buffer;
+  let promoted: ReleaseRow;
   try {
-    sourceBundle = await storage.download(`${owned.app.id}/${owned.channel.id}/${owned.release.label}/bundle.js`);
+    promoted = await copyReleaseIntoChannel(owned.app.id, owned.release, targetChannelId, {
+      rolloutPercentage: rolloutPercentage ?? 0,
+      createdByUserId: c.get("session").userId,
+    });
   } catch {
     return c.json({ error: "Source release's bundle is no longer available in storage" }, 409);
   }
-  const bundleHash = sha256Hex(sourceBundle);
-
-  const previousInTarget = await db.query.releases.findFirst({
-    where: (t, { eq: eqFn }) => eqFn(t.channelId, targetChannel.id),
-    orderBy: (t, { desc: descFn }) => descFn(t.label),
-  });
-  const nextLabel = (previousInTarget?.label ?? 0) + 1;
-
-  let diffFromReleaseId: string | null = null;
-  let diffUrl: string | null = null;
-  let diffSize: number | null = null;
-  if (previousInTarget) {
-    try {
-      const oldBundle = await storage.download(
-        `${owned.app.id}/${targetChannel.id}/${previousInTarget.label}/bundle.js`,
-      );
-      const patch = createBundleDiff(oldBundle, sourceBundle);
-      if (patch.length < sourceBundle.length * 0.9) {
-        const diffKey = `${owned.app.id}/${targetChannel.id}/${nextLabel}/diff-from-${previousInTarget.label}.patch`;
-        const uploaded = await storage.upload(diffKey, patch, "application/octet-stream");
-        diffFromReleaseId = previousInTarget.id;
-        diffUrl = uploaded.url;
-        diffSize = patch.length;
-      }
-    } catch {
-      // Previous bundle in the target channel not retrievable — ship a full bundle, no diff.
-    }
-  }
-
-  const bundleKey = `${owned.app.id}/${targetChannel.id}/${nextLabel}/bundle.js`;
-  const { url: bundleUrl } = await storage.upload(bundleKey, sourceBundle, "application/javascript");
-
-  const rollout = rolloutPercentage ?? 0;
-  const [promoted] = await db
-    .insert(releases)
-    .values({
-      channelId: targetChannel.id,
-      label: nextLabel,
-      targetAppVersion: owned.release.targetAppVersion,
-      bundleUrl,
-      bundleHash,
-      bundleSize: sourceBundle.length,
-      diffFromReleaseId,
-      diffUrl,
-      diffSize,
-      signature: owned.release.signature,
-      isMandatory: owned.release.isMandatory,
-      rolloutPercentage: rollout,
-      status: "active",
-      description: owned.release.description,
-      createdByUserId: c.get("session").userId,
-      promotedFromReleaseId: owned.release.id,
-      promotedAt: rollout > 0 ? new Date() : null,
-    })
-    .returning();
 
   return c.json({ release: promoted }, 201);
 });
@@ -311,7 +244,14 @@ releaseRoutes.post("/releases/:releaseId/rollback", async (c) => {
     metadata: {},
   });
 
-  return c.json({ release: updated });
+  // Self-healing: see autoHealRollback's doc comment for why this matters — without it, devices
+  // that already applied the rolled-back release would be stuck on it until someone manually
+  // pushes a fresh release. `recoveryRelease` is null when there's nothing to recover to (this was
+  // the channel's first release) or the last-good bundle is gone from storage — either way the
+  // rollback itself above already succeeded, so this never turns success into a failure response.
+  const recoveryRelease = await autoHealRollback(owned.app.id, owned.channel.id, owned.release, c.get("session").userId);
+
+  return c.json({ release: updated, recoveryRelease });
 });
 
 releaseRoutes.get("/releases/:releaseId/analytics", async (c) => {

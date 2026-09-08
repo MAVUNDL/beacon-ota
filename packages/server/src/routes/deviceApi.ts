@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { db, devices, releases, deploymentEvents } from "@beacon/db";
 import { CheckForUpdateRequestSchema, ReportStatusRequestSchema } from "@beacon/shared";
 import { assignRollout, matchesRange, shouldAutoRollback } from "@beacon/core";
+import { autoHealRollback } from "../lib/releaseRecovery.js";
 
 /**
  * The two endpoints the RN SDK actually calls at runtime (packages/sdk-react-native). Auth is
@@ -129,16 +130,29 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
       });
       const verdict = shouldAutoRollback(recentEvents);
       if (verdict.shouldRollback) {
-        await db
+        // `eq(releases.status, "active")` in the WHERE (not just the SET) doubles as an
+        // optimistic-concurrency guard: two crash reports evaluating true at nearly the same
+        // moment would otherwise both try to roll back and both self-heal, creating a duplicate
+        // recovery release. Only the request whose UPDATE actually flips a row (checked via
+        // `.returning()`, not assumed) goes on to call autoHealRollback below.
+        const rolledBackRows = await db
           .update(releases)
           .set({ status: "rolled_back", rolloutPercentage: 0 })
-          .where(and(eq(releases.id, body.releaseId), eq(releases.status, "active")));
-        await db.insert(deploymentEvents).values({
-          releaseId: body.releaseId,
-          deviceId: "__server__",
-          eventType: "rollback_auto",
-          metadata: { reason: "crash_rate_threshold", ...verdict },
-        });
+          .where(and(eq(releases.id, body.releaseId), eq(releases.status, "active")))
+          .returning();
+        if (rolledBackRows.length > 0) {
+          await db.insert(deploymentEvents).values({
+            releaseId: body.releaseId,
+            deviceId: "__server__",
+            eventType: "rollback_auto",
+            metadata: { reason: "crash_rate_threshold", ...verdict },
+          });
+          // Same self-healing as a manual rollback (see releaseRecovery.ts's doc comment) — a
+          // crash-triggered rollback benefits from it exactly as much as an operator-triggered
+          // one. No session/user here (this endpoint is API-key-authenticated, device-facing, not
+          // a logged-in dashboard user), hence `createdByUserId: null`.
+          await autoHealRollback(app.id, release.channelId, rolledBackRows[0], null);
+        }
       }
     }
   }
