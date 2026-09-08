@@ -214,16 +214,27 @@ export function registerDeployCommand(program: Command): void {
 
       // Real source, not the bundle: best-effort, entirely local (no hosted git provider API, no
       // token) — see packages/server/src/lib/sourceDiff.ts for the full rationale. Diffed against
-      // whatever commit the channel's current top release recorded, so the dashboard's "Source"
-      // tab can show real file-by-file changes alongside the bundle diff.
+      // the most recent *diffable* commit recorded in this channel's history, not just whatever
+      // the single immediately-preceding release happens to have. That distinction matters: a
+      // release deployed via the dashboard's upload dialog, from a non-git directory, or before
+      // this feature existed has no commitSha at all — checking only the very last release used to
+      // mean one such gap permanently broke every Source diff after it, even with the real git
+      // history fully intact. Walking back through recent releases (skipping any without a usable
+      // commit) makes this robust to that gap instead of just failing on it.
       const commitSha = opts.commit ?? detectCommitSha();
       let sourcePatch: string | null = null;
       if (commitSha) {
-        const { releases: topReleases } = await client.get<{ releases: Release[] }>(`/channels/${channel.id}/releases`, {
-          limit: 1,
+        const { releases: recentReleases } = await client.get<{ releases: Release[] }>(`/channels/${channel.id}/releases`, {
+          limit: 20,
         });
-        const previousCommitSha = topReleases[0]?.commitSha ?? null;
-        if (previousCommitSha) sourcePatch = computeLocalSourceDiff(previousCommitSha, commitSha);
+        for (const candidate of recentReleases) {
+          if (!candidate.commitSha || candidate.commitSha === commitSha) continue;
+          const patch = computeLocalSourceDiff(candidate.commitSha, commitSha);
+          if (patch) {
+            sourcePatch = patch;
+            break;
+          }
+        }
       }
 
       // The whole project, not just what changed — see computeProjectFilesSnapshot's doc comment.

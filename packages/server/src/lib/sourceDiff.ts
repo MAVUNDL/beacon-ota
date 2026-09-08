@@ -140,9 +140,10 @@ export function computeSourceDiff(release: { commitSha: string | null; sourcePat
     return {
       available: false,
       reason:
-        "No source diff was captured for this release. This happens when the previous release's " +
-        "commit wasn't available locally at deploy time (common with a shallow CI clone — try " +
-        "fetching more history) or when the local change was too large to attach.",
+        "No source diff was captured for this release. `beacon deploy` looks back through this " +
+        "channel's recent history for the most recent commit it can still diff against locally — " +
+        "this means none of those were available (common with a shallow CI clone: try fetching " +
+        "more history) or the local change was too large to attach.",
     };
   }
   return { available: true, commitSha: release.commitSha, files: parseGitUnifiedDiff(release.sourcePatch) };
