@@ -4,6 +4,7 @@ import * as React from "react";
 import { useParams } from "next/navigation";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Gauge,
   HardDrive,
@@ -11,11 +12,13 @@ import {
   Rocket,
   RotateCcw,
   ShieldAlert,
+  X,
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
 import { useApiQuery } from "@/lib/use-api-query";
 import { useBreadcrumbs } from "@/lib/breadcrumb-context";
 import { diffSavingsPercent, formatBytes, formatDateTime } from "@/lib/utils";
@@ -43,9 +46,11 @@ const CRASH_RATE_WARNING_THRESHOLD = 0.05;
 
 export default function ReleaseDetailPage() {
   const { appId, channelId, releaseId } = useParams<{ appId: string; channelId: string; releaseId: string }>();
+  const { user } = useAuth();
   const [rollbackOpen, setRollbackOpen] = React.useState(false);
   const [isRollingBack, setIsRollingBack] = React.useState(false);
   const [isMutatingStatus, setIsMutatingStatus] = React.useState(false);
+  const [isReviewing, setIsReviewing] = React.useState(false);
   const [compareToReleaseId, setCompareToReleaseId] = React.useState<string | null>(null);
 
   const { data: appData } = useApiQuery(() => api.apps.get(appId), [appId]);
@@ -128,6 +133,34 @@ export default function ReleaseDetailPage() {
     }
   }
 
+  async function approve() {
+    if (!release) return;
+    setIsReviewing(true);
+    try {
+      const { release: updated } = await api.releases.approve(release.id);
+      toast.success(`Release #${updated.label} approved — now active at ${updated.rolloutPercentage}%.`);
+      refetchAll();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not approve release");
+    } finally {
+      setIsReviewing(false);
+    }
+  }
+
+  async function reject() {
+    if (!release) return;
+    setIsReviewing(true);
+    try {
+      await api.releases.reject(release.id);
+      toast.success(`Release #${release.label} rejected — it never went live.`);
+      refetchAll();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not reject release");
+    } finally {
+      setIsReviewing(false);
+    }
+  }
+
   if (isLoadingRelease || !release) {
     return (
       <div className="grid gap-6">
@@ -146,6 +179,8 @@ export default function ReleaseDetailPage() {
   const crashRate = analytics?.summary.crashRate ?? 0;
   const crashIsHigh = crashRate >= CRASH_RATE_WARNING_THRESHOLD;
   const isTerminal = release.status === "rolled_back" || release.status === "disabled";
+  const isPending = release.status === "pending_approval";
+  const isOwnRelease = user != null && release.createdByUserId === user.id;
 
   return (
     <div className="grid gap-6">
@@ -165,20 +200,43 @@ export default function ReleaseDetailPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {release.status === "active" && (
-            <Button variant="outline" disabled={isMutatingStatus} onClick={() => setStatus("paused")}>
-              <Pause /> Pause
-            </Button>
-          )}
-          {release.status === "paused" && (
-            <Button variant="outline" disabled={isMutatingStatus} onClick={() => setStatus("active")}>
-              <Rocket /> Resume
-            </Button>
-          )}
-          {!isTerminal && release.rolloutPercentage < 100 && (
-            <Button variant="outline" disabled={isMutatingStatus} onClick={promoteToFull}>
-              <Zap /> Promote to 100%
-            </Button>
+          {isPending ? (
+            <>
+              <Button disabled={isReviewing || isOwnRelease} onClick={approve} title={isOwnRelease ? "You can't approve your own release — ask a teammate" : undefined}>
+                <Check /> Approve
+              </Button>
+              <Button
+                variant="outline"
+                disabled={isReviewing || isOwnRelease}
+                onClick={reject}
+                title={isOwnRelease ? "You can't reject your own release — ask a teammate" : undefined}
+              >
+                <X /> Reject
+              </Button>
+              {isOwnRelease && (
+                <span className="text-muted-foreground self-center text-xs">
+                  Awaiting a teammate&apos;s review — you can&apos;t approve your own release.
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              {release.status === "active" && (
+                <Button variant="outline" disabled={isMutatingStatus} onClick={() => setStatus("paused")}>
+                  <Pause /> Pause
+                </Button>
+              )}
+              {release.status === "paused" && (
+                <Button variant="outline" disabled={isMutatingStatus} onClick={() => setStatus("active")}>
+                  <Rocket /> Resume
+                </Button>
+              )}
+              {!isTerminal && release.rolloutPercentage < 100 && (
+                <Button variant="outline" disabled={isMutatingStatus} onClick={promoteToFull}>
+                  <Zap /> Promote to 100%
+                </Button>
+              )}
+            </>
           )}
           {channelsData && (
             <PromoteReleaseDialog
@@ -189,7 +247,7 @@ export default function ReleaseDetailPage() {
             />
           )}
           <AllowlistDialog releaseId={release.id} releaseLabel={release.label} />
-          <Button variant="destructive" disabled={isTerminal} onClick={() => setRollbackOpen(true)}>
+          <Button variant="destructive" disabled={isTerminal || isPending} onClick={() => setRollbackOpen(true)}>
             <RotateCcw /> Rollback
           </Button>
         </div>
@@ -230,7 +288,7 @@ export default function ReleaseDetailPage() {
           <RolloutSlider
             releaseId={release.id}
             initialValue={release.rolloutPercentage}
-            disabled={isTerminal}
+            disabled={isTerminal || isPending}
             onChanged={() => refetchRelease()}
           />
         </CardContent>

@@ -185,6 +185,14 @@ export const api = {
       list: (appId: string) => request<{ channels: Channel[] }>(`/apps/${appId}/channels`),
       create: (appId: string, body: { name: string }) =>
         request<{ channel: Channel }>(`/apps/${appId}/channels`, { method: "POST", json: body }),
+      // Gates every future release created (or promoted into) this channel behind a teammate's
+      // approval — see ReleaseStatusEnum's "pending_approval" comment. Doesn't touch releases
+      // that already exist.
+      updateApproval: (appId: string, channelId: string, requireApproval: boolean) =>
+        request<{ channel: Channel }>(`/apps/${appId}/channels/${channelId}`, {
+          method: "PATCH",
+          json: { requireApproval },
+        }),
     },
 
     // Every release across every channel of this app, newest first — for the "compare to any
@@ -252,6 +260,12 @@ export const api = {
       request<{ release: Release; recoveryRelease: Release | null }>(`/releases/${releaseId}/rollback`, {
         method: "POST",
       }),
+    // Approval gate (channels.requireApproval) — moves a "pending_approval" release to "active".
+    // The server rejects self-approval (403) regardless of what the UI allows through.
+    approve: (releaseId: string) =>
+      request<{ release: Release }>(`/releases/${releaseId}/approve`, { method: "POST" }),
+    reject: (releaseId: string) =>
+      request<{ release: Release }>(`/releases/${releaseId}/reject`, { method: "POST" }),
     // Copies an already-uploaded, already-signed release into a different channel of the same
     // app — no re-upload. See packages/server/src/routes/releases.ts's `promote` handler doc.
     promote: (releaseId: string, body: { targetChannelId: string; rolloutPercentage?: number }) =>

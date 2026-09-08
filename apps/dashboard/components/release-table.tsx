@@ -81,7 +81,11 @@ export function ReleaseTable({
           <RolloutSlider
             releaseId={row.original.id}
             initialValue={row.original.rolloutPercentage}
-            disabled={row.original.status === "rolled_back" || row.original.status === "disabled"}
+            disabled={
+              row.original.status === "rolled_back" ||
+              row.original.status === "disabled" ||
+              row.original.status === "pending_approval"
+            }
             onChanged={onChanged}
             className="w-40"
           />
@@ -117,7 +121,7 @@ export function ReleaseTable({
           <Button
             variant="ghost"
             size="sm"
-            disabled={row.original.status === "rolled_back"}
+            disabled={row.original.status === "rolled_back" || row.original.status === "pending_approval"}
             onClick={() => setRollbackTarget(row.original)}
           >
             <RotateCcw /> Rollback

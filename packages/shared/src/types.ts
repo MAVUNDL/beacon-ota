@@ -22,6 +22,10 @@ export const ReleaseStatusEnum = z.enum([
   "paused",
   "rolled_back",
   "disabled",
+  // Created in a channel with requireApproval set — never served to devices until a teammate
+  // other than its own creator approves it. See packages/server/src/routes/releases.ts's
+  // POST /releases/:id/approve and /reject.
+  "pending_approval",
 ]);
 export type ReleaseStatus = z.infer<typeof ReleaseStatusEnum>;
 
@@ -103,6 +107,9 @@ export const ChannelSchema = z.object({
   id: z.string().uuid(),
   appId: z.string().uuid(),
   name: z.string().min(1),
+  // When true, every release created here starts as "pending_approval" instead of "active" — see
+  // ReleaseStatusEnum's comment.
+  requireApproval: z.boolean(),
   createdAt: z.coerce.date(),
 });
 export type Channel = z.infer<typeof ChannelSchema>;
@@ -124,6 +131,10 @@ export const ReleaseSchema = z.object({
   status: ReleaseStatusEnum,
   description: z.string().nullable(),
   createdByUserId: z.string().uuid().nullable(),
+  // Set once, by POST /releases/:id/approve, moving a release out of "pending_approval" — both
+  // null for every release that was never gated, or one still awaiting approval.
+  approvedByUserId: z.string().uuid().nullable(),
+  approvedAt: z.coerce.date().nullable(),
   promotedFromReleaseId: z.string().uuid().nullable(),
   // Scheduled rollout ramp (@beacon/core's rolloutRamp.ts) — all four null means no ramp active.
   rampFromPercentage: z.number().int().min(0).max(100).nullable(),

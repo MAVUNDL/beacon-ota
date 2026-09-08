@@ -974,6 +974,102 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(diff.body.comparedToReleaseId).toBeNull();
     expect(diff.body.reason).toMatch(/first release/i);
   });
+
+  it("a release deployed into a requireApproval channel starts pending, blocks self-approval, and a teammate can approve it", async () => {
+    const createApp = await jsonRequest("/api/v1/apps", {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({
+        name: "Approval Gate App",
+        slug: `test-approval-gate-${Date.now()}`,
+        platform: "android",
+        bundleId: "com.test.approvalgate",
+      }),
+    });
+    const channels = await jsonRequest(`/api/v1/apps/${createApp.body.app.id}/channels`, { token: ctx.token });
+    const production = channels.body.channels.find((c: { name: string }) => c.name === "production");
+
+    const gated = await jsonRequest(`/api/v1/apps/${createApp.body.app.id}/channels/${production.id}`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ requireApproval: true }),
+    });
+    expect(gated.status).toBe(200);
+    expect(gated.body.channel.requireApproval).toBe(true);
+
+    const created = await jsonRequest(`/api/v1/channels/${production.id}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("gated-release"),
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.release.status).toBe("pending_approval");
+    expect(created.body.release.promotedAt).toBeNull(); // never went live, so never "promoted"
+
+    // Blocked bypass: the release's own creator can't sidestep approval via the generic PATCH.
+    const bypassAttempt = await jsonRequest(`/api/v1/releases/${created.body.release.id}`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ status: "active" }),
+    });
+    expect(bypassAttempt.status).toBe(400);
+
+    // Blocked self-approval: same user who created it can't approve it either.
+    const selfApprove = await jsonRequest(`/api/v1/releases/${created.body.release.id}/approve`, {
+      method: "POST",
+      token: ctx.token,
+    });
+    expect(selfApprove.status).toBe(403);
+
+    // A different teammate in the same org CAN approve it.
+    const teammateToken = await secondTeammateToken(ctx, "approver");
+    const approved = await jsonRequest(`/api/v1/releases/${created.body.release.id}/approve`, {
+      method: "POST",
+      token: teammateToken,
+    });
+    expect(approved.status).toBe(200);
+    expect(approved.body.release.status).toBe("active");
+    expect(approved.body.release.approvedByUserId).toBeTruthy();
+    expect(approved.body.release.approvedByUserId).not.toBe(approved.body.release.createdByUserId);
+    expect(approved.body.release.approvedAt).toBeTruthy();
+    expect(approved.body.release.promotedAt).toBeTruthy(); // now genuinely live
+  });
+
+  it("rejecting a pending release parks it as disabled, without self-healing (it never shipped)", async () => {
+    const createApp = await jsonRequest("/api/v1/apps", {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({
+        name: "Approval Reject App",
+        slug: `test-approval-reject-${Date.now()}`,
+        platform: "android",
+        bundleId: "com.test.approvalreject",
+      }),
+    });
+    const channels = await jsonRequest(`/api/v1/apps/${createApp.body.app.id}/channels`, { token: ctx.token });
+    const production = channels.body.channels.find((c: { name: string }) => c.name === "production");
+    await jsonRequest(`/api/v1/apps/${createApp.body.app.id}/channels/${production.id}`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ requireApproval: true }),
+    });
+
+    const created = await jsonRequest(`/api/v1/channels/${production.id}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("gated-release-to-reject"),
+    });
+    expect(created.body.release.status).toBe("pending_approval");
+
+    const teammateToken = await secondTeammateToken(ctx, "rejecter");
+    const rejected = await jsonRequest(`/api/v1/releases/${created.body.release.id}/reject`, {
+      method: "POST",
+      token: teammateToken,
+    });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.release.status).toBe("disabled");
+    expect(rejected.body.release.rolloutPercentage).toBe(0);
+  });
 });
 
 /** Device-facing routes are authenticated by API key, not the dashboard session — mints a real
@@ -988,4 +1084,23 @@ async function deviceApiKeyFor(ctx: AuthedContext): Promise<string> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const body: any = await res.json();
   return body.key as string;
+}
+
+/** Adds a second real user to the same org (via the actual invite endpoint, not a direct DB
+ *  insert) and logs them in for a real session token — for tests proving a self-approval guard,
+ *  where "any user" isn't good enough: it specifically has to be someone other than the release's
+ *  own creator. */
+async function secondTeammateToken(ctx: AuthedContext, label: string): Promise<string> {
+  const email = `teammate-${label}-${Date.now()}@example.com`;
+  const password = "password12345";
+  await jsonRequest("/api/v1/orgs/me/members", {
+    method: "POST",
+    token: ctx.token,
+    body: JSON.stringify({ name: `Teammate ${label}`, email, password, role: "member" }),
+  });
+  const login = await jsonRequest("/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+  return login.body.token as string;
 }

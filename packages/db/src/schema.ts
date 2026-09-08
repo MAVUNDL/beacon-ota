@@ -21,6 +21,11 @@ export const releaseStatusEnum = pgEnum("release_status", [
   "paused",
   "rolled_back",
   "disabled",
+  // A release created in a channel with `channels.requireApproval` set — never served to devices
+  // (deviceApi.ts's checkForUpdate loop already only ever considers `status = "active"`, so this
+  // needs no changes there) until a teammate other than its own creator approves it via
+  // `POST /releases/:id/approve`. See that route in releases.ts for the self-approval guard.
+  "pending_approval",
 ]);
 export const deploymentEventTypeEnum = pgEnum("deployment_event_type", [
   "check",
@@ -135,6 +140,11 @@ export const channels = pgTable(
       .notNull()
       .references(() => apps.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
+    // Opt-in per channel (e.g. production, not staging) — when true, every release created here
+    // starts as `status: "pending_approval"` instead of "active", regardless of the rollout
+    // percentage requested at creation. See releases.ts's create-release handler and its
+    // `POST /releases/:id/approve` / `POST /releases/:id/reject`.
+    requireApproval: boolean("require_approval").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [uniqueIndex("channels_app_name_unique_idx").on(table.appId, table.name)],
@@ -164,6 +174,11 @@ export const releases = pgTable(
     // to real devices — deleting the user who created it should never delete or orphan-cascade the
     // release itself, just forget who it was.
     createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    // Set once, when `POST /releases/:id/approve` moves a release out of "pending_approval" — see
+    // channels.requireApproval above. Both null for every release that was never gated, and for
+    // one still awaiting approval.
+    approvedByUserId: uuid("approved_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
     // Set when a release is created directly by `promoteRelease` (see releases.ts) from another
     // release, rather than by uploading a fresh bundle — lets the dashboard/CLI show "promoted
     // from #N (staging)" instead of implying a brand-new upload.

@@ -34,7 +34,17 @@ export async function copyReleaseIntoChannel(
   appId: string,
   source: Pick<ReleaseRow, "id" | "channelId" | "label" | "targetAppVersion" | "signature" | "isMandatory" | "description">,
   targetChannelId: string,
-  opts: { rolloutPercentage: number; createdByUserId: string | null; description?: string | null },
+  opts: {
+    rolloutPercentage: number;
+    createdByUserId: string | null;
+    description?: string | null;
+    /** Defaults to "active". The `promote` route passes "pending_approval" when the target
+     *  channel requires it — an operator promoting into a gated channel is exactly the thing the
+     *  gate exists for, same as a fresh deploy there. `autoHealRollback` below never overrides
+     *  this: self-healing restores known-good bytes into a channel that already trusted them, so
+     *  gating it would only delay recovery from an active incident for no safety benefit. */
+    status?: "active" | "pending_approval";
+  },
 ): Promise<ReleaseRow> {
   const sourceBundle = await storage.download(`${appId}/${source.channelId}/${source.label}/bundle.js`);
   const bundleHash = sha256Hex(sourceBundle);
@@ -82,11 +92,11 @@ export async function copyReleaseIntoChannel(
       signature: source.signature,
       isMandatory: source.isMandatory,
       rolloutPercentage: opts.rolloutPercentage,
-      status: "active",
+      status: opts.status ?? "active",
       description: opts.description !== undefined ? opts.description : source.description,
       createdByUserId: opts.createdByUserId,
       promotedFromReleaseId: source.id,
-      promotedAt: opts.rolloutPercentage > 0 ? new Date() : null,
+      promotedAt: (opts.status ?? "active") === "active" && opts.rolloutPercentage > 0 ? new Date() : null,
     })
     .returning();
   return copy;

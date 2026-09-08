@@ -148,6 +148,21 @@ appsRoutes.post("/:appId/channels", zValidator("json", CreateChannelSchema), asy
   return c.json({ channel }, 201);
 });
 
+const UpdateChannelSchema = z.object({ requireApproval: z.boolean() });
+
+// Gates every future release created in this channel behind a second teammate's approval — see
+// releaseStatusEnum's "pending_approval" comment in packages/db/src/schema.ts. Doesn't touch
+// releases that already exist; only affects what happens the next time someone deploys here.
+appsRoutes.patch("/:appId/channels/:channelId", zValidator("json", UpdateChannelSchema), async (c) => {
+  const [updated] = await db
+    .update(channels)
+    .set({ requireApproval: c.req.valid("json").requireApproval })
+    .where(and(eq(channels.id, c.req.param("channelId")), eq(channels.appId, c.req.param("appId"))))
+    .returning();
+  if (!updated) return c.json({ error: "Not found" }, 404);
+  return c.json({ channel: updated });
+});
+
 // ---------------------------------------------------------------------------
 // Devices (read-only — populated by the device-facing API)
 // ---------------------------------------------------------------------------

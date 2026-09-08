@@ -53,6 +53,8 @@ export function statusColor(status: string): string {
       return pc.red(status);
     case "disabled":
       return pc.dim(status);
+    case "pending_approval":
+      return pc.cyan(status);
     default:
       return status;
   }

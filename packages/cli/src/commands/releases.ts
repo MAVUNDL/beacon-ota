@@ -114,6 +114,46 @@ export function registerReleasesCommands(program: Command): void {
     });
 
   // -----------------------------------------------------------------------------------------
+  // Approval gate — a release deployed (or promoted) into a channel with `requireApproval` set
+  // (see `beacon channel set-approval`) starts as "pending_approval" and is invisible to every
+  // device until this fires. The server rejects self-approval — this is here so approving isn't
+  // dashboard-only, not to work around who's allowed to click it.
+  // -----------------------------------------------------------------------------------------
+  releases
+    .command("approve")
+    .description("Approve a release awaiting a teammate's review (POST /releases/:id/approve)")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: ReleaseSelectorOpts) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      try {
+        const { release: updated } = await client.post<{ release: Release }>(`/releases/${release.id}/approve`, {});
+        console.log(pc.green(`✔ Release #${updated.label} approved and is now active (${updated.rolloutPercentage}%).`));
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
+      }
+    });
+
+  releases
+    .command("reject")
+    .description("Reject a release awaiting a teammate's review — parks it as disabled (POST /releases/:id/reject)")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: ReleaseSelectorOpts) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      try {
+        const { release: updated } = await client.post<{ release: Release }>(`/releases/${release.id}/reject`, {});
+        console.log(pc.yellow(`✔ Release #${updated.label} rejected and disabled — it never went live.`));
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
+      }
+    });
+
+  // -----------------------------------------------------------------------------------------
   // Canary/QA device allowlist — ship a release to specific test devices, hidden from everyone
   // else (works even at --rollout 0, unlike percentage alone). See @beacon/core's
   // `isReleaseAvailableToDevice` and packages/server/src/lib/rolloutRules.ts.

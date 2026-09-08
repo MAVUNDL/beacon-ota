@@ -212,12 +212,16 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
       signature,
       isMandatory: isMandatory ?? false,
       rolloutPercentage,
-      status: "active",
+      // Gated channel: parks the release at "pending_approval" regardless of the rollout
+      // percentage requested above — that value is preserved as-is, it just can't take effect
+      // (and won't be served to any device — deviceApi.ts only ever considers "active") until a
+      // teammate other than its own creator approves it below.
+      status: owned.channel.requireApproval ? "pending_approval" : "active",
       description: description ?? null,
       commitSha: commitSha ?? null,
       sourcePatch: sourcePatch ?? null,
       createdByUserId: c.get("session").userId,
-      promotedAt: rolloutPercentage > 0 ? new Date() : null,
+      promotedAt: !owned.channel.requireApproval && rolloutPercentage > 0 ? new Date() : null,
     })
     .returning();
 
@@ -244,6 +248,13 @@ const UpdateReleaseSchema = z.object({
 releaseRoutes.patch("/releases/:releaseId", zValidator("json", UpdateReleaseSchema), async (c) => {
   const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
+
+  // Closes an approval-gate bypass: without this, a release's own creator could PATCH
+  // `status: "active"` directly and skip the self-approval guard entirely. A release awaiting
+  // approval can only leave that state through the dedicated (guarded) approve/reject endpoints.
+  if (owned.release.status === "pending_approval") {
+    return c.json({ error: "This release is awaiting approval — use POST /releases/:id/approve or /reject instead" }, 400);
+  }
 
   const patch = c.req.valid("json");
   // A manual rollout-percentage change or a status other than "active" means the operator is
@@ -295,6 +306,7 @@ releaseRoutes.post("/releases/:releaseId/promote", zValidator("json", PromoteRel
     promoted = await copyReleaseIntoChannel(owned.app.id, owned.release, targetChannelId, {
       rolloutPercentage: rolloutPercentage ?? 0,
       createdByUserId: c.get("session").userId,
+      status: targetChannel.requireApproval ? "pending_approval" : "active",
     });
   } catch {
     return c.json({ error: "Source release's bundle is no longer available in storage" }, 409);
@@ -336,6 +348,57 @@ releaseRoutes.post("/releases/:releaseId/rollback", async (c) => {
   });
 
   return c.json({ release: updated, recoveryRelease });
+});
+
+// Approval gate (channels.requireApproval) — a release created (or promoted) into a gated channel
+// starts as "pending_approval" and is invisible to every device (deviceApi.ts only ever considers
+// "active") until this fires. The self-approval guard below is the entire point of the feature:
+// without it, "requires approval" would mean nothing more than an extra click by the same person.
+releaseRoutes.post("/releases/:releaseId/approve", async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  if (owned.release.status !== "pending_approval") {
+    return c.json({ error: "This release isn't awaiting approval" }, 400);
+  }
+  if (owned.release.createdByUserId === c.get("session").userId) {
+    return c.json({ error: "You can't approve your own release — ask a teammate to review it" }, 403);
+  }
+
+  const [updated] = await db
+    .update(releases)
+    .set({
+      status: "active",
+      approvedByUserId: c.get("session").userId,
+      approvedAt: new Date(),
+      promotedAt: owned.release.rolloutPercentage > 0 ? new Date() : owned.release.promotedAt,
+    })
+    .where(eq(releases.id, owned.release.id))
+    .returning();
+
+  return c.json({ release: updated });
+});
+
+// Rejecting a pending release just parks it as "disabled" — it never went live, so there's
+// nothing to roll back or self-heal from (autoHealRollback's whole reason for existing).
+releaseRoutes.post("/releases/:releaseId/reject", async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  if (owned.release.status !== "pending_approval") {
+    return c.json({ error: "This release isn't awaiting approval" }, 400);
+  }
+  if (owned.release.createdByUserId === c.get("session").userId) {
+    return c.json({ error: "You can't reject your own release — ask a teammate to review it" }, 403);
+  }
+
+  const [updated] = await db
+    .update(releases)
+    .set({ status: "disabled", rolloutPercentage: 0 })
+    .where(eq(releases.id, owned.release.id))
+    .returning();
+
+  return c.json({ release: updated });
 });
 
 releaseRoutes.get("/releases/:releaseId/analytics", async (c) => {

@@ -2,11 +2,12 @@ import type { ReleaseStatus } from "@beacon/shared";
 
 import { Badge } from "@/components/ui/badge";
 
-const STATUS_VARIANT: Record<ReleaseStatus, "success" | "secondary" | "destructive" | "outline"> = {
+const STATUS_VARIANT: Record<ReleaseStatus, "success" | "secondary" | "destructive" | "outline" | "warning"> = {
   active: "success",
   paused: "secondary",
   rolled_back: "destructive",
   disabled: "outline",
+  pending_approval: "warning",
 };
 
 const STATUS_LABEL: Record<ReleaseStatus, string> = {
@@ -14,6 +15,7 @@ const STATUS_LABEL: Record<ReleaseStatus, string> = {
   paused: "Paused",
   rolled_back: "Rolled back",
   disabled: "Disabled",
+  pending_approval: "Pending approval",
 };
 
 export function ReleaseStatusBadge({ status }: { status: ReleaseStatus }) {
