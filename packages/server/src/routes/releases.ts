@@ -32,6 +32,17 @@ async function loadOwnedRelease(releaseId: string, orgId: string) {
   return { release, ...owned };
 }
 
+/** Strips a joined `createdBy: {name}` down to a flat `authorName`, never leaking the rest of the
+ *  users row (the same class of bug as the earlier `GET /apps` private-key leak — see that fix's
+ *  commit). `with: { createdBy: { columns: { name: true } } }` already limits the join to just
+ *  `name` at the query level; this only reshapes the response, it isn't the only safety net. */
+function withAuthorName<T extends { createdBy: { name: string } | null }>(
+  release: T,
+): Omit<T, "createdBy"> & { authorName: string | null } {
+  const { createdBy, ...rest } = release;
+  return { ...rest, authorName: createdBy?.name ?? null };
+}
+
 releaseRoutes.get("/channels/:channelId/releases", async (c) => {
   const owned = await loadOwnedChannel(c.req.param("channelId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
@@ -40,8 +51,9 @@ releaseRoutes.get("/channels/:channelId/releases", async (c) => {
     where: (t, { eq: eqFn }) => eqFn(t.channelId, owned.channel.id),
     orderBy: (t, { desc: descFn }) => descFn(t.label),
     limit: Math.min(Number(c.req.query("limit") ?? 50), 200),
+    with: { createdBy: { columns: { name: true } } },
   });
-  return c.json({ releases: rows });
+  return c.json({ releases: rows.map(withAuthorName) });
 });
 
 const CreateReleaseSchema = z.object({
@@ -134,6 +146,7 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
       rolloutPercentage,
       status: "active",
       description: description ?? null,
+      createdByUserId: c.get("session").userId,
       promotedAt: rolloutPercentage > 0 ? new Date() : null,
     })
     .returning();
@@ -144,7 +157,12 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
 releaseRoutes.get("/releases/:releaseId", async (c) => {
   const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
-  return c.json({ release: owned.release });
+
+  const withAuthor = await db.query.releases.findFirst({
+    where: (t, { eq: eqFn }) => eqFn(t.id, owned.release.id),
+    with: { createdBy: { columns: { name: true } } },
+  });
+  return c.json({ release: withAuthor ? withAuthorName(withAuthor) : owned.release });
 });
 
 const UpdateReleaseSchema = z.object({
@@ -168,6 +186,112 @@ releaseRoutes.patch("/releases/:releaseId", zValidator("json", UpdateReleaseSche
     .returning();
 
   return c.json({ release: updated });
+});
+
+const PromoteReleaseSchema = z.object({
+  targetChannelId: z.string().uuid(),
+  rolloutPercentage: z.number().int().min(0).max(100).optional(),
+});
+
+/**
+ * Copies an already-uploaded, already-signed release into a *different* channel of the same app
+ * — e.g. "this exact build passed staging, ship the identical bytes to production" — without
+ * asking the caller to re-upload the bundle file. The signed artifact is what was actually tested;
+ * re-uploading it under a different label would mean re-testing zero new bytes but still trusting
+ * the CLI/CI pipeline to hand back the exact same file untouched. This endpoint removes that
+ * re-upload step entirely: it fetches the source release's bundle straight from storage and
+ * re-persists those same bytes under the target channel's own label sequence.
+ *
+ * What's genuinely NEW work here, not just copied: the binary diff (`@beacon/core/delta.ts`) is
+ * always relative to the *target* channel's own previous release, which is very likely a
+ * different lineage of bytes than the source channel's — so promoting can't simply also copy the
+ * source's diff. `bundleHash` is recomputed too (not copied) as a cheap defensive check that the
+ * bytes read back from storage are genuinely what they claim to be. `signature`, however, IS
+ * copied verbatim: Ed25519 signatures are deterministic over the exact message bytes, and since
+ * those bytes are unchanged, the original signature still verifies correctly on-device — the
+ * client's Ed25519 check never even sees which channel it came from.
+ */
+releaseRoutes.post("/releases/:releaseId/promote", zValidator("json", PromoteReleaseSchema), async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  const { targetChannelId, rolloutPercentage } = c.req.valid("json");
+  const targetChannel = await db.query.channels.findFirst({
+    where: (t, { eq: eqFn }) => eqFn(t.id, targetChannelId),
+  });
+  if (!targetChannel || targetChannel.appId !== owned.app.id) {
+    return c.json({ error: "Target channel not found in this app" }, 404);
+  }
+  if (targetChannel.id === owned.channel.id) {
+    return c.json(
+      { error: "Release is already in this channel — use PATCH /releases/:id to change its rollout instead" },
+      400,
+    );
+  }
+
+  let sourceBundle: Buffer;
+  try {
+    sourceBundle = await storage.download(`${owned.app.id}/${owned.channel.id}/${owned.release.label}/bundle.js`);
+  } catch {
+    return c.json({ error: "Source release's bundle is no longer available in storage" }, 409);
+  }
+  const bundleHash = sha256Hex(sourceBundle);
+
+  const previousInTarget = await db.query.releases.findFirst({
+    where: (t, { eq: eqFn }) => eqFn(t.channelId, targetChannel.id),
+    orderBy: (t, { desc: descFn }) => descFn(t.label),
+  });
+  const nextLabel = (previousInTarget?.label ?? 0) + 1;
+
+  let diffFromReleaseId: string | null = null;
+  let diffUrl: string | null = null;
+  let diffSize: number | null = null;
+  if (previousInTarget) {
+    try {
+      const oldBundle = await storage.download(
+        `${owned.app.id}/${targetChannel.id}/${previousInTarget.label}/bundle.js`,
+      );
+      const patch = createBundleDiff(oldBundle, sourceBundle);
+      if (patch.length < sourceBundle.length * 0.9) {
+        const diffKey = `${owned.app.id}/${targetChannel.id}/${nextLabel}/diff-from-${previousInTarget.label}.patch`;
+        const uploaded = await storage.upload(diffKey, patch, "application/octet-stream");
+        diffFromReleaseId = previousInTarget.id;
+        diffUrl = uploaded.url;
+        diffSize = patch.length;
+      }
+    } catch {
+      // Previous bundle in the target channel not retrievable — ship a full bundle, no diff.
+    }
+  }
+
+  const bundleKey = `${owned.app.id}/${targetChannel.id}/${nextLabel}/bundle.js`;
+  const { url: bundleUrl } = await storage.upload(bundleKey, sourceBundle, "application/javascript");
+
+  const rollout = rolloutPercentage ?? 0;
+  const [promoted] = await db
+    .insert(releases)
+    .values({
+      channelId: targetChannel.id,
+      label: nextLabel,
+      targetAppVersion: owned.release.targetAppVersion,
+      bundleUrl,
+      bundleHash,
+      bundleSize: sourceBundle.length,
+      diffFromReleaseId,
+      diffUrl,
+      diffSize,
+      signature: owned.release.signature,
+      isMandatory: owned.release.isMandatory,
+      rolloutPercentage: rollout,
+      status: "active",
+      description: owned.release.description,
+      createdByUserId: c.get("session").userId,
+      promotedFromReleaseId: owned.release.id,
+      promotedAt: rollout > 0 ? new Date() : null,
+    })
+    .returning();
+
+  return c.json({ release: promoted }, 201);
 });
 
 releaseRoutes.post("/releases/:releaseId/rollback", async (c) => {

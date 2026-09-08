@@ -487,6 +487,109 @@ update apply yet" within the same session — it will keep saying the pre-update
 actually restarts. `checkForUpdate()` uses a separate, always-fresh native call internally for
 exactly this reason (see above).
 
+### `restartApp()`
+
+Standalone, callable-anytime restart — the same mechanism `applyUpdate({ installMode:
+"immediate" })` triggers automatically, exposed on its own so a host app can decouple "when did I
+stage this update" from "when should it actually take effect". For an update staged earlier with
+`"on_next_restart"`/`"on_next_resume"`, the bundle file was already swapped in at commit time;
+this just makes it live — no re-download, no re-verification. Verified live on Android (a real
+process restart); iOS declares the same method but its reload is the same open
+`TODO(project-specific)` as `applyUpdate`'s `"immediate"` case (see "What's verified").
+
+## `<BeaconUpdaterProvider>` / `useBeaconUpdate()`
+
+A reactive convenience layer on top of everything above, added specifically to close a gap a
+competitor's product tour made obvious: every consumer of the imperative API was going to
+hand-roll the exact same thing — check on mount, check again on every foreground, hold it in
+`useState`, decide an `installMode`, track progress. That's exactly what this SDK's own
+end-to-end demo app did by hand (see the root README's "Verified end-to-end" section) before this
+existed. `src/BeaconUpdaterProvider.tsx` generalizes that into the SDK itself:
+
+```tsx
+import { BeaconUpdaterProvider, useBeaconUpdate } from '@beacon/sdk-react-native';
+
+function App() {
+  return (
+    <BeaconUpdaterProvider>
+      <UpdateBanner />
+      <RestOfApp />
+    </BeaconUpdaterProvider>
+  );
+}
+
+function UpdateBanner() {
+  const { status, pending, isRestartRequired, progress, restartNow } = useBeaconUpdate();
+  if (isRestartRequired) {
+    return (
+      <Banner onPress={restartNow}>
+        Update ready{pending?.releaseNotes ? `: ${pending.releaseNotes}` : ''} — tap to restart
+      </Banner>
+    );
+  }
+  if (status === 'downloading' && progress) return <Banner>Downloading… {Math.round(progress.fraction * 100)}%</Banner>;
+  return null;
+}
+```
+
+By default the Provider: calls `notifyAppReady()` once on mount; calls `checkForUpdate()` on
+mount and on every background→active `AppState` transition (disable with
+`checkOnForeground={false}`); and as soon as an update is found, automatically downloads and
+applies it (disable with `autoDownload={false}` to only populate `pending` and drive everything
+via manual `applyNow()`/`checkNow()` calls instead). `installMode` per update defaults to
+`isMandatory ? "immediate" : "on_next_restart"` — override with `resolveInstallMode`.
+
+`useBeaconUpdate()` returns `{ status, current, pending, progress, isRestartRequired, error,
+checkNow, applyNow, restartNow }` — see `BeaconUpdaterProvider.tsx`'s doc comments for the full
+field-by-field contract. `pending.releaseNotes`/`pending.author` (see "Release notes and author"
+below) are exactly what this is *for*: building the "what's new" banner above without a second
+network round-trip.
+
+**Honesty note**: typechecked against this package's real `react`/`react-native` devDependencies
+and built on top of methods (`checkForUpdate`, `downloadUpdate`, `applyUpdate`, `restartApp`) that
+are independently live-verified — but the orchestration in this file itself (the `AppState`
+wiring, the state machine) has not yet been exercised inside a real linked app the way the rest of
+this SDK's Android path has. Treat it the same as any other "specified, reasoned about, not yet
+run live" code in this repo until it has been.
+
+## Release notes and author
+
+`checkForUpdate()`'s resolved `UpdateInfo` now includes `releaseNotes` (mirrors the release's
+`description` — set via `--description` on `beacon deploy`, or the dashboard's release dialog) and
+`author` (the display name of whoever created the release, or `null` for releases predating this
+field, ones created by a since-deleted user, or ones pushed by a bare API key with no dashboard
+session attached). Both are `null`-safe by design — a host app's "what's new" UI should treat
+either as optional. Verified live end-to-end: `beacon deploy --description "..."` as a real
+dashboard-session user, then a real `POST /check-for-update` call, both round-tripped correctly
+(see `packages/server/src/routes/deviceApi.ts` and `releases.ts`'s `withAuthorName` for exactly
+what's joined and — just as importantly — what's deliberately NOT joined, to avoid leaking
+anything beyond a display name).
+
+## Promoting a release across channels
+
+`beacon releases promote --release <label> --channel <source> --to <target> [--rollout <n>]`
+(dashboard-API-backed: `POST /releases/:releaseId/promote`) copies an already-uploaded,
+already-signed release into a different channel of the same app — e.g. "this exact build passed
+staging, ship the identical bytes to production" — without re-uploading the bundle file. Verified
+live: promoted a real release from `production` to `staging` and confirmed the new release's
+`bundleHash` and Ed25519 `signature` are byte-for-byte identical to the source's (Ed25519
+signatures are deterministic over the same message, so the original signature still verifies
+correctly on-device regardless of which channel it travels through) — only the binary diff is
+genuinely recomputed, since a diff is always relative to the *target* channel's own previous
+release, which is very likely a different lineage of bytes entirely.
+
+## Per-app team members
+
+`GET/POST /apps/:appId/members`, `DELETE /apps/:appId/members/:userId` — additive, per-app
+collaborator roles on top of a user's existing org-wide role (see `packages/db/src/schema.ts`'s
+`appMembers` comment for why this is a separate table rather than folded into the org-wide
+`users.role`). Narrows access for a multi-team org running several apps; it can never widen access
+across orgs — every route re-checks the target app's `orgId` and the target user's `orgId` before
+touching anything. Verified live: added a second real org member to one app as `admin`, listed
+it back, confirmed adding a user from outside the org correctly 404s, then removed the membership
+and confirmed the list emptied again. No dashboard UI yet — API- and CLI-reachable only so far;
+see "Known gaps" below.
+
 ## Device id strategy
 
 `checkForUpdate`/`downloadUpdate`/`applyUpdate` all need a stable per-device id
@@ -592,3 +695,14 @@ hasn't been attempted here.
   matching, that's a small, mechanical addition to both native files' `getConstants` and isn't
   included here since `CheckForUpdateRequestSchema.currentVersion` only asks for the semver
   version string.
+- `useBeaconUpdate()`'s orchestration (the `AppState` wiring, the state machine in
+  `BeaconUpdaterProvider.tsx`) is typechecked and built on independently-verified primitives, but
+  hasn't itself been exercised in a real linked app the way the rest of the Android path has — see
+  that section above.
+- Promoting a release and adding a per-app member are both real, live-verified server + CLI
+  features (see their sections above) with **no dashboard UI yet** — `apps/dashboard` has no
+  "Promote" button or team-members screen wired to `POST /releases/:id/promote` /
+  `GET|POST /apps/:id/members` yet. API-and-CLI-only until that's built.
+- `restartApp()` is declared on iOS (`BeaconUpdater.swift`/`.m`) for API-surface parity but, like
+  `applyUpdate`'s `"immediate"` case, its actual reload is the same open `TODO(project-specific)` —
+  needs a real Mac to make a real choice, same as everywhere else iOS is marked this way.

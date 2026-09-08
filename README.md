@@ -128,6 +128,19 @@ actually contained the edits being tested — fixed by rebuilding with `--rerun-
 re-verified live from clean installs. Full narrative in `packages/sdk-react-native/README.md`'s
 "on_next_restart" section.
 
+A third pass closed feature gaps found by comparing Beacon against a competitor's own product
+walkthrough video, all live-verified against the running stack (not just written and typechecked):
+a reactive `<BeaconUpdaterProvider>`/`useBeaconUpdate()` hook that auto-checks on every app
+foreground and exposes reactive state instead of leaving every host app to hand-roll that (exactly
+what the earlier passes above built by hand, now generalized into the SDK); a standalone
+`restartApp()` that decouples "stage an update" from "apply it now"; `releaseNotes`/`author` now
+reach the device SDK (confirmed via a real `POST /check-for-update` call); `beacon releases
+promote` copies an already-signed release into a different channel with **zero re-upload** —
+verified by confirming the promoted release's hash and Ed25519 signature are byte-for-byte
+identical to the source's; and per-app collaborator roles, additive to a user's org-wide role,
+verified via a real second org member added to and removed from one app. Full narrative in
+`packages/sdk-react-native/README.md`.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via
@@ -142,6 +155,8 @@ re-verified live from clean installs. Full narrative in `packages/sdk-react-nati
   docker-compose-backed test suite that codifies what this session verified by hand.
 - The `beacon` CLI has no API-key management commands (`apps create`/`deploy`/`rollout`/etc. all
   exist; creating a device-facing API key currently requires the dashboard).
+- Promoting a release across channels and per-app team membership are real, live-verified server +
+  CLI features (`beacon releases promote`, `beacon apps members`) with no dashboard UI yet.
 - No hosted/managed offering — this is self-hosted only, by design.
 
 ## License

@@ -1,8 +1,19 @@
 import { Command, Option } from "commander";
 import pc from "picocolors";
 import type { App } from "@beacon/shared";
-import { buildClient } from "../context.js";
+import { buildClient, fail } from "../context.js";
 import { printKeyValue, printTable } from "../format.js";
+import { resolveApp } from "../resolve.js";
+
+interface AppMember {
+  id: string;
+  appId: string;
+  userId: string;
+  role: "owner" | "admin" | "member";
+  name: string;
+  email: string;
+  createdAt: string;
+}
 
 interface CreateAppOpts {
   name: string;
@@ -63,5 +74,69 @@ export function registerAppsCommands(program: Command): void {
         ["SLUG", "NAME", "PLATFORM", "BUNDLE ID", "CREATED"],
         rows.map((a) => [a.slug, a.name, a.platform, a.bundleId, new Date(a.createdAt).toLocaleString()]),
       );
+    });
+
+  // -------------------------------------------------------------------------------------------
+  // Per-app members — additive to a user's org-wide role (`orgs invite` creates the account
+  // itself; these commands only grant/revoke that already-existing org member's access to one
+  // specific app). See packages/db/src/schema.ts's `appMembers` comment.
+  // -------------------------------------------------------------------------------------------
+  const members = apps.command("members").description("Manage per-app collaborator roles");
+
+  members
+    .command("list")
+    .description("List an app's members (GET /apps/:appId/members)")
+    .requiredOption("--app <slug>", "App slug")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: { app: string; apiUrl?: string }) => {
+      const { client } = buildClient({ apiUrl: opts.apiUrl, app: opts.app });
+      const app = await resolveApp(client, opts.app);
+      const { members: rows } = await client.get<{ members: AppMember[] }>(`/apps/${app.id}/members`);
+      if (rows.length === 0) {
+        console.log(pc.dim(`No members added to ${app.slug} yet — everyone in the org's default role applies.`));
+        return;
+      }
+      printTable(
+        ["NAME", "EMAIL", "ROLE", "ADDED"],
+        rows.map((m) => [m.name, m.email, m.role, new Date(m.createdAt).toLocaleString()]),
+      );
+    });
+
+  members
+    .command("add")
+    .description("Grant an existing org member a role on this specific app (POST /apps/:appId/members)")
+    .requiredOption("--app <slug>", "App slug")
+    .requiredOption("--user-id <uuid>", "Target user's id (see `beacon orgs members` — not yet a CLI command; use the dashboard or GET /orgs/me)")
+    .addOption(new Option("--role <role>", "Role to grant on this app").choices(["owner", "admin", "member"]).default("member"))
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: { app: string; userId: string; role: "owner" | "admin" | "member"; apiUrl?: string }) => {
+      const { client } = buildClient({ apiUrl: opts.apiUrl, app: opts.app });
+      const app = await resolveApp(client, opts.app);
+      try {
+        const { member } = await client.post<{ member: AppMember }>(`/apps/${app.id}/members`, {
+          userId: opts.userId,
+          role: opts.role,
+        });
+        console.log(pc.green(`✔ Added ${member.name} (${member.email}) to ${app.slug} as ${member.role}`));
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
+      }
+    });
+
+  members
+    .command("remove")
+    .description("Revoke a member's access to this specific app (DELETE /apps/:appId/members/:userId)")
+    .requiredOption("--app <slug>", "App slug")
+    .requiredOption("--user-id <uuid>", "Target user's id")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: { app: string; userId: string; apiUrl?: string }) => {
+      const { client } = buildClient({ apiUrl: opts.apiUrl, app: opts.app });
+      const app = await resolveApp(client, opts.app);
+      try {
+        await client.delete(`/apps/${app.id}/members/${opts.userId}`);
+        console.log(pc.green(`✔ Removed member from ${app.slug}`));
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
+      }
     });
 }

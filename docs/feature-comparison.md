@@ -18,7 +18,12 @@ staying open-source and self-hostable (nothing calls home).
 | Real-time analytics dashboard | ➖ (basic console) | ✅ | ✅ adoption curve, crash rate, install success/fail — `/releases/:id/analytics` |
 | **QA test-lab** (preview a release before rollout) | ❌ | ✅ | ✅ `qa_test_sessions` + dashboard "Test Lab" tab |
 | Multiple storage backends | ✅ (plugin system) | ❌ (managed only) | ✅ `packages/providers` — local-fs (dev), S3-compatible (AWS/R2/MinIO/Supabase) |
-| Team / API key management | ➖ | ✅ | ✅ orgs, roles, revocable API keys |
+| Team / API key management | ➖ | ✅ | ✅ orgs, roles, revocable API keys, **plus per-app collaborator roles** (`packages/db/src/schema.ts`'s `appMembers`) — additive to org-wide role, API/CLI-verified live, no dashboard UI yet |
+| React hook for update state | ❌ | ✅ | ✅ `useBeaconUpdate()` + `<BeaconUpdaterProvider>` — reactive state, no hand-rolled `useState`/`useEffect` |
+| Auto-check on app foreground | ❌ | ✅ | ✅ built into `<BeaconUpdaterProvider>` (`AppState` foreground transitions), opt-out via a prop |
+| Standalone "restart now" API | ❌ | ✅ | ✅ `BeaconUpdater.restartApp()` / `useBeaconUpdate().restartNow()` — decouples staging from applying |
+| Release notes + author shown to end users | ➖ | ✅ | ✅ `UpdateInfo.releaseNotes`/`.author`, verified live end-to-end (device API round-trip) |
+| Promote a release across channels (no re-upload) | ❌ | ✅ | ✅ `beacon releases promote` / `POST /releases/:id/promote` — same signed bytes, verified live (identical hash + signature) |
 | CI/CD friendly | ✅ (CLI) | ✅ | ✅ `beacon deploy` CLI, scriptable, no vendor lock-in |
 | Modern dashboard UI | ➖ | ✅ | ✅ Next.js 15 + Tailwind v4 + shadcn/ui |
 | Pricing | Free | Free tier + usage billing | Free, self-hosted (your infra costs only) |
@@ -53,3 +58,7 @@ staying open-source and self-hostable (nothing calls home).
   that needs a real Mac, unavailable in this environment — and its Brotli pod dependency is still
   unwired (Android's is wired and confirmed resolving).
 - No hosted/managed offering — Beacon is self-hosted only by design.
+- Promoting a release across channels and per-app team membership are real, live-verified
+  server + CLI features (`beacon releases promote`, `beacon apps members` equivalents via the API)
+  but have no dashboard UI yet — no "Promote" button, no team-members screen. API/CLI-only until
+  that's built.

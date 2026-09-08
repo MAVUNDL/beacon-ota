@@ -1,5 +1,8 @@
 export { BeaconUpdater, default } from "./BeaconUpdater";
 
+export { BeaconUpdaterProvider, useBeaconUpdate } from "./BeaconUpdaterProvider";
+export type { BeaconUpdateState, BeaconUpdateStatus, BeaconUpdaterProviderProps } from "./BeaconUpdaterProvider";
+
 export type {
   ApplyUpdateOptions,
   BeaconUpdaterConfig,

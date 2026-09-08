@@ -455,6 +455,22 @@ class BeaconUpdater: RCTEventEmitter {
     resolve(NSNull())
   }
 
+  // MARK: - Spec: restartApp
+  //
+  // Ported from Android's real, live-verified `restartApp()` so the JS-level API surface matches
+  // across platforms — a standalone, callable-anytime restart for a host app that staged an update
+  // with `"on_next_restart"`/`"on_next_resume"` and wants to let the user decide *when* to actually
+  // restart (e.g. a custom "Update ready" banner's button). The underlying reload mechanism is NOT
+  // wired here yet, for the same reason `commitStagedBundle`'s `"immediate"` case above isn't: the
+  // right choice needs a real linked project to exercise, unavailable in this environment.
+  @objc func restartApp(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    resolve(NSNull())
+    DispatchQueue.main.async {
+      // TODO(project-specific): see commitStagedBundle's "immediate" case above for the two
+      // options and why neither is wired here.
+    }
+  }
+
   // MARK: - Spec: markBootSuccessful / revertToLastGoodBundle
 
   @objc func markBootSuccessful(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {

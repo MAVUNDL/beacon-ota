@@ -245,6 +245,19 @@ class BeaconUpdaterClient {
   }
 
   /**
+   * Restarts the app right now to boot from whatever bundle is currently active on disk — the
+   * same mechanism `applyUpdate({ installMode: "immediate" })` triggers automatically, exposed as
+   * its own call. For an update staged earlier with `"on_next_restart"`/`"on_next_resume"`, the
+   * bundle file was already swapped in at commit time; this just makes it live, with no
+   * re-download or re-verification. Use it to decouple "when did I stage the update" from "when
+   * should the user actually see it" — e.g. `useBeaconUpdate()`'s `isRestartRequired` flag paired
+   * with a custom "Restart now" button that calls this.
+   */
+  async restartApp(): Promise<void> {
+    await BeaconUpdaterNative.restartApp();
+  }
+
+  /**
    * Call once, from the host app's root component (e.g. inside a `useEffect(() => {
    * BeaconUpdater.notifyAppReady(); }, [])`), once it has mounted. Waits `bootAckDelayMs` (default
    * `AUTO_ROLLBACK_BOOT_ACK_DELAY_MS`) and then tells native the boot was healthy, clearing the

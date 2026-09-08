@@ -48,6 +48,9 @@ deviceApiRoutes.post("/check-for-update", zValidator("json", CheckForUpdateReque
   const candidates = await db.query.releases.findMany({
     where: (t, { eq: eqFn }) => eqFn(t.channelId, channel.id),
     orderBy: (t, { desc: descFn }) => descFn(t.label),
+    // Only `name` is joined (never the full users row) — same care as releases.ts's
+    // `withAuthorName` helper, so the device-facing API can't leak anything beyond a display name.
+    with: { createdBy: { columns: { name: true } } },
   });
 
   let chosen: (typeof candidates)[number] | null = null;
@@ -86,6 +89,8 @@ deviceApiRoutes.post("/check-for-update", zValidator("json", CheckForUpdateReque
       signature: chosen.signature,
       isMandatory: chosen.isMandatory,
       size: useDiff ? chosen.diffSize! : chosen.bundleSize,
+      releaseNotes: chosen.description,
+      author: chosen.createdBy?.name ?? null,
     },
   });
 });

@@ -93,6 +93,28 @@ export const apps = pgTable(
   (table) => [uniqueIndex("apps_org_slug_unique_idx").on(table.orgId, table.slug)],
 );
 
+// Per-app collaborator membership — deliberately separate from `users.role` (which is org-wide).
+// A user can be an org "member" overall but still hold "admin" on one specific app they own,
+// or simply not appear here at all for apps outside their team. Membership here is *additive* to
+// org role, not a replacement for it: `requireSession`'s org-scoping still gates which apps a user
+// can even see (see server/src/routes/apps.ts); this table narrows further, per app, once an org
+// has more than one team sharing it.
+export const appMembers = pgTable(
+  "app_members",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    appId: uuid("app_id")
+      .notNull()
+      .references(() => apps.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: userRoleEnum("role").notNull().default("member"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("app_members_app_user_unique_idx").on(table.appId, table.userId)],
+);
+
 export const channels = pgTable(
   "channels",
   {
@@ -126,6 +148,14 @@ export const releases = pgTable(
     rolloutPercentage: integer("rollout_percentage").notNull().default(0),
     status: releaseStatusEnum("status").notNull().default("active"),
     description: text("description"),
+    // Nullable + "set null" (not "cascade"): a release is a historical record of what was shipped
+    // to real devices — deleting the user who created it should never delete or orphan-cascade the
+    // release itself, just forget who it was.
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    // Set when a release is created directly by `promoteRelease` (see releases.ts) from another
+    // release, rather than by uploading a fresh bundle — lets the dashboard/CLI show "promoted
+    // from #N (staging)" instead of implying a brand-new upload.
+    promotedFromReleaseId: uuid("promoted_from_release_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     promotedAt: timestamp("promoted_at", { withTimezone: true }),
   },
@@ -195,6 +225,12 @@ export const appsRelations = relations(apps, ({ one, many }) => ({
   org: one(organizations, { fields: [apps.orgId], references: [organizations.id] }),
   channels: many(channels),
   devices: many(devices),
+  members: many(appMembers),
+}));
+
+export const appMembersRelations = relations(appMembers, ({ one }) => ({
+  app: one(apps, { fields: [appMembers.appId], references: [apps.id] }),
+  user: one(users, { fields: [appMembers.userId], references: [users.id] }),
 }));
 
 export const channelsRelations = relations(channels, ({ one, many }) => ({
@@ -205,6 +241,7 @@ export const channelsRelations = relations(channels, ({ one, many }) => ({
 export const releasesRelations = relations(releases, ({ one, many }) => ({
   channel: one(channels, { fields: [releases.channelId], references: [channels.id] }),
   diffFrom: one(releases, { fields: [releases.diffFromReleaseId], references: [releases.id] }),
+  createdBy: one(users, { fields: [releases.createdByUserId], references: [users.id] }),
   events: many(deploymentEvents),
   rolloutRules: many(rolloutRules),
   qaTestSessions: many(qaTestSessions),

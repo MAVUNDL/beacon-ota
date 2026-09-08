@@ -157,6 +157,20 @@ export interface Spec extends TurboModule {
    *  verification fails. The previously-active bundle is untouched. */
   discardStagedBundle(stagedPath: string): Promise<void>;
 
+  /**
+   * Standalone, callable-anytime restart — the same mechanism `commitStagedBundle`'s
+   * `"immediate"` branch triggers automatically, exposed on its own. For a bundle already staged
+   * with `installMode: "on_next_restart"`/`"on_next_resume"`, the file swap already happened at
+   * commit time; this just triggers the restart that makes it live, without re-downloading or
+   * re-verifying anything. Lets a host app defer "when to actually restart" to later — e.g. a
+   * custom "Update ready" banner whose button calls this — instead of deciding it up front at
+   * `applyUpdate()` time. Verified live on Android (a real process restart — see
+   * `BeaconUpdaterModule.kt#restartProcess`'s doc for why a process restart and not
+   * `ReactHost.reload()`); iOS declares the same method but its underlying reload is still the
+   * same open `TODO(project-specific)` as `commitStagedBundle`'s `"immediate"` case there.
+   */
+  restartApp(): Promise<void>;
+
   // ---------------------------------------------------------------------------------------
   // Crash-aware rollback — see README "Crash-aware rollback contract" for the full native-side
   // state machine. These are the JS-visible edges of it.

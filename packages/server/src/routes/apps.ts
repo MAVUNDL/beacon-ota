@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import { and, eq } from "drizzle-orm";
-import { db, apps, channels, apiKeys as apiKeysTable } from "@beacon/db";
+import { db, apps, channels, apiKeys as apiKeysTable, appMembers } from "@beacon/db";
 import { generateSigningKeyPair } from "@beacon/core";
 import { PlatformEnum } from "@beacon/shared";
 import { encryptPrivateKey } from "../lib/masterKey.js";
@@ -165,4 +165,70 @@ appsRoutes.delete("/api-keys/:keyId", async (c) => {
     .returning({ id: apiKeysTable.id });
   if (result.length === 0) return c.json({ error: "Not found" }, 404);
   return c.json({ revoked: true });
+});
+
+// ---------------------------------------------------------------------------
+// Per-app members — additive to a user's org-wide role, not a replacement for it. Lets an org
+// running multiple apps for different teams grant access to one specific app without making
+// someone an org-wide admin. See `packages/db/src/schema.ts`'s `appMembers` comment. Every route
+// here still gates on `orgId` first (via `loadOwnedApp` below) — app membership can only ever
+// narrow an existing org member's access, never grant access across orgs.
+// ---------------------------------------------------------------------------
+
+async function loadOwnedApp(appId: string, orgId: string) {
+  return db.query.apps.findFirst({
+    where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, appId), eqFn(t.orgId, orgId)),
+  });
+}
+
+appsRoutes.get("/:appId/members", async (c) => {
+  const app = await loadOwnedApp(c.req.param("appId"), c.get("orgId"));
+  if (!app) return c.json({ error: "Not found" }, 404);
+
+  const rows = await db.query.appMembers.findMany({
+    where: (t, { eq: eqFn }) => eqFn(t.appId, app.id),
+    with: { user: { columns: { id: true, name: true, email: true } } },
+  });
+  const members = rows.map(({ user, ...m }) => ({ ...m, name: user.name, email: user.email }));
+  return c.json({ members });
+});
+
+const AddAppMemberSchema = z.object({
+  userId: z.string().uuid(),
+  role: z.enum(["owner", "admin", "member"]).default("member"),
+});
+
+appsRoutes.post("/:appId/members", zValidator("json", AddAppMemberSchema), async (c) => {
+  const orgId = c.get("orgId");
+  const app = await loadOwnedApp(c.req.param("appId"), orgId);
+  if (!app) return c.json({ error: "Not found" }, 404);
+
+  const { userId, role } = c.req.valid("json");
+  // Must already be a member of the SAME org — this endpoint narrows an existing org member's
+  // access to one app, it is not a way to invite someone who has never signed up at all (that's
+  // `POST /orgs/me/members`, which actually creates the account).
+  const targetUser = await db.query.users.findFirst({
+    where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, userId), eqFn(t.orgId, orgId)),
+  });
+  if (!targetUser) return c.json({ error: "No such user in this organization" }, 404);
+
+  const [member] = await db
+    .insert(appMembers)
+    .values({ appId: app.id, userId, role })
+    .onConflictDoUpdate({ target: [appMembers.appId, appMembers.userId], set: { role } })
+    .returning();
+
+  return c.json({ member: { ...member, name: targetUser.name, email: targetUser.email } }, 201);
+});
+
+appsRoutes.delete("/:appId/members/:userId", async (c) => {
+  const app = await loadOwnedApp(c.req.param("appId"), c.get("orgId"));
+  if (!app) return c.json({ error: "Not found" }, 404);
+
+  const result = await db
+    .delete(appMembers)
+    .where(and(eq(appMembers.appId, app.id), eq(appMembers.userId, c.req.param("userId"))))
+    .returning({ id: appMembers.id });
+  if (result.length === 0) return c.json({ error: "Not found" }, 404);
+  return c.json({ removed: true });
 });

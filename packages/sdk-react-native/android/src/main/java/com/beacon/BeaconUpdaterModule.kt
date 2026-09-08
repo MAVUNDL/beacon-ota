@@ -429,6 +429,22 @@ class BeaconUpdaterModule(reactContext: ReactApplicationContext) : ReactContextB
     }
 
     // -----------------------------------------------------------------------------------------
+    // Spec: restartApp — a standalone, callable-anytime version of the same restart
+    // `commitStagedBundle`'s `"immediate"` branch triggers automatically. Added so a host app that
+    // staged an update with `"on_next_restart"`/`"on_next_resume"` (deliberately NOT restarting
+    // right away) can still let the user decide *when* to actually restart — e.g. a custom "Update
+    // ready — Restart now" banner whose button just calls this, with no re-download or
+    // re-verification needed since the bundle file was already swapped in at commit time. Safe to
+    // call even when nothing is staged: it's just a restart, and a restart with no pending update
+    // simply reloads whatever is currently active (a harmless no-op from the user's perspective).
+    // -----------------------------------------------------------------------------------------
+    @ReactMethod
+    fun restartApp(promise: Promise) {
+        promise.resolve(null)
+        restartProcess()
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Spec: markBootSuccessful / revertToLastGoodBundle
     // -----------------------------------------------------------------------------------------
     @ReactMethod

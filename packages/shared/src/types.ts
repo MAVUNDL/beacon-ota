@@ -116,6 +116,8 @@ export const ReleaseSchema = z.object({
   rolloutPercentage: z.number().int().min(0).max(100),
   status: ReleaseStatusEnum,
   description: z.string().nullable(),
+  createdByUserId: z.string().uuid().nullable(),
+  promotedFromReleaseId: z.string().uuid().nullable(),
   createdAt: z.coerce.date(),
   promotedAt: z.coerce.date().nullable(),
 });
@@ -189,6 +191,15 @@ export const CheckForUpdateResponseSchema = z.object({
       signature: z.string().nullable(),
       isMandatory: z.boolean(),
       size: z.number().int(),
+      // Added so a host app can build a "what's new" popup (see
+      // packages/sdk-react-native's useBeaconUpdate()) without a second round-trip.
+      // `releaseNotes` mirrors the release's own `description` field verbatim — renamed here
+      // because "description" reads like metadata about the payload, not user-facing copy.
+      releaseNotes: z.string().nullable(),
+      // Display name of whoever created the release (`users.name`), or `null` when the release
+      // predates this field, was created by a since-deleted user, or was pushed by a plain API
+      // key with no attached session (see releases.ts's createdByUserId handling).
+      author: z.string().nullable(),
     })
     .nullable(),
 });

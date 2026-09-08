@@ -95,6 +95,16 @@ export class ApiClient {
     return this.handle<T>(res);
   }
 
+  async delete<T>(path: string): Promise<T> {
+    let res: Response;
+    try {
+      res = await fetch(this.buildUrl(path), { method: "DELETE", headers: this.authHeaders() });
+    } catch (err) {
+      throw connectionError(this.opts.apiUrl, err);
+    }
+    return this.handle<T>(res);
+  }
+
   /** POSTs a multipart/form-data body — e.g. `deploy`'s bundle upload. Do not set Content-Type
    * yourself; `fetch` derives the multipart boundary from the `FormData` instance. */
   async postForm<T>(path: string, form: FormData): Promise<T> {
