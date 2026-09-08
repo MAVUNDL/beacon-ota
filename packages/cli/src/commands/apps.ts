@@ -207,4 +207,44 @@ export function registerAppsCommands(program: Command): void {
         });
       },
     );
+
+  // "Who did what, when" — see packages/server/src/lib/auditLog.ts for exactly which actions get
+  // recorded and why it's deliberately not a catch-all activity feed.
+  interface AuditLogEntry {
+    id: string;
+    action: string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    metadata: Record<string, any>;
+    actorName: string | null;
+    createdAt: string;
+  }
+
+  apps
+    .command("audit-log")
+    .description("Show who did what, when, for this app (GET /apps/:appId/audit-log)")
+    .requiredOption("--app <slug>", "App slug")
+    .option("--limit <n>", "Max entries to show", "100")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: { app: string; limit: string; apiUrl?: string }) => {
+      const { client } = buildClient({ apiUrl: opts.apiUrl, app: opts.app });
+      const resolvedApp = await resolveApp(client, opts.app);
+      const { entries } = await client.get<{ entries: AuditLogEntry[] }>(`/apps/${resolvedApp.id}/audit-log`, {
+        limit: opts.limit,
+      });
+
+      if (entries.length === 0) {
+        console.log(pc.dim("Nothing recorded yet."));
+        return;
+      }
+
+      printTable(
+        ["WHEN", "ACTION", "WHO", "DETAILS"],
+        entries.map((e) => [
+          new Date(e.createdAt).toLocaleString(),
+          e.action,
+          e.actorName ?? pc.dim("system"),
+          JSON.stringify(e.metadata),
+        ]),
+      );
+    });
 }

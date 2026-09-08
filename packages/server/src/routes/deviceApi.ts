@@ -8,6 +8,7 @@ import { autoHealRollback } from "../lib/releaseRecovery.js";
 import { getAllowlistedDeviceIds } from "../lib/rolloutRules.js";
 import { notifyRollback } from "../lib/webhooks.js";
 import { CLEARED_RAMP_FIELDS } from "../lib/rolloutRampScheduler.js";
+import { recordAuditEvent } from "../lib/auditLog.js";
 
 /**
  * The two endpoints the RN SDK actually calls at runtime (packages/sdk-react-native). Auth is
@@ -175,6 +176,17 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
             reason: { crashRate: verdict.crashRate, sampleSize: verdict.sampleSize, crashCount: verdict.crashCount },
             recoveryRelease: recoveryRelease ? { id: recoveryRelease.id, label: recoveryRelease.label } : null,
             occurredAt: new Date().toISOString(),
+          });
+          // System-initiated, not a dashboard session — actorUserId: null is the real, meaningful
+          // value here (see auditLog.ts's module doc comment), not a missing field.
+          await recordAuditEvent({
+            orgId: app.orgId,
+            appId: app.id,
+            actorUserId: null,
+            action: "release.rollback_auto",
+            targetType: "release",
+            targetId: release.id,
+            metadata: { label: release.label, ...verdict, recoveryLabel: recoveryRelease?.label ?? null },
           });
         }
       }

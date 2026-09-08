@@ -273,6 +273,38 @@ export const qaTestSessions = pgTable("qa_test_sessions", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * "Who did what, when" — team accountability for the actions that actually matter (rollbacks,
+ * approvals, config changes that widen or narrow who can ship). Deliberately append-only from the
+ * application's side (no update/delete route ever touches this table) and deliberately NOT a
+ * catch-all activity feed: only the mutation routes that call `recordAuditEvent`
+ * (packages/server/src/lib/auditLog.ts) write here, not every read or every minor field tweak —
+ * an audit log nobody can find the signal in is worse than no audit log.
+ */
+export const auditLog = pgTable("audit_log", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  // Null for an org-level action with no single app (there are none yet, but the column doesn't
+  // assume otherwise). "set null", not "cascade": an audit trail should outlive the app it was
+  // about, the same reasoning as releases.createdByUserId outliving the user who created it.
+  appId: uuid("app_id").references(() => apps.id, { onDelete: "set null" }),
+  // Null for a system-initiated action — a crash-triggered auto-rollback, or a scheduled release
+  // activating itself. Real, not a placeholder: half the value of an audit log is telling a human
+  // action apart from an automatic one.
+  actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+  // A short, stable, dot-namespaced string — "release.rollback_manual", "release.approve" — not a
+  // free-text sentence, so the dashboard/CLI can filter and group on it reliably.
+  action: text("action").notNull(),
+  targetType: text("target_type").notNull(),
+  targetId: uuid("target_id"),
+  // Whatever's useful for that specific action — a release label, a before/after value for a
+  // config change, a crash rate. Shape varies by `action`; see auditLog.ts's call sites.
+  metadata: jsonb("metadata").notNull().default({}),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 // ---------------------------------------------------------------------------
 // Relations (used for drizzle's relational query API — db.query.apps.findMany({ with: {...} }))
 // ---------------------------------------------------------------------------
@@ -319,4 +351,10 @@ export const devicesRelations = relations(devices, ({ one }) => ({
 
 export const deploymentEventsRelations = relations(deploymentEvents, ({ one }) => ({
   release: one(releases, { fields: [deploymentEvents.releaseId], references: [releases.id] }),
+}));
+
+export const auditLogRelations = relations(auditLog, ({ one }) => ({
+  org: one(organizations, { fields: [auditLog.orgId], references: [organizations.id] }),
+  app: one(apps, { fields: [auditLog.appId], references: [apps.id] }),
+  actor: one(users, { fields: [auditLog.actorUserId], references: [users.id] }),
 }));

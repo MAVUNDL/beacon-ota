@@ -204,6 +204,23 @@ export const api = {
         `/apps/${appId}/releases?limit=${limit}`,
       ),
 
+    // "Who did what, when" — see packages/server/src/lib/auditLog.ts for exactly which actions
+    // get recorded. `actorName` is null for a system-initiated action (a crash-triggered
+    // auto-rollback, a scheduled release activating itself), not a missing value.
+    auditLog: (appId: string, limit = 100) =>
+      request<{
+        entries: {
+          id: string;
+          action: string;
+          targetType: string;
+          targetId: string | null;
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          metadata: Record<string, any>;
+          actorName: string | null;
+          createdAt: string;
+        }[];
+      }>(`/apps/${appId}/audit-log?limit=${limit}`),
+
     devices: {
       list: (appId: string, limit = 100) =>
         request<{ devices: import("@beacon/shared").Device[] }>(`/apps/${appId}/devices?limit=${limit}`),

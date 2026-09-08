@@ -8,6 +8,7 @@ import {
   BarChart3,
   ChevronsLeft,
   ChevronsRight,
+  History,
   KeyRound,
   LayoutGrid,
   RadioTower,
@@ -157,6 +158,13 @@ export function AppSidebar({
                       label="Team"
                       collapsed={false}
                       active={pathname === `/apps/${app.id}/team`}
+                    />
+                    <NavLink
+                      href={`/apps/${app.id}/audit-log`}
+                      icon={History}
+                      label="Audit Log"
+                      collapsed={false}
+                      active={pathname === `/apps/${app.id}/audit-log`}
                     />
                   </div>
                 )}

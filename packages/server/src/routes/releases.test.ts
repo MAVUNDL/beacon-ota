@@ -1224,6 +1224,81 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     const afterTick = await jsonRequest(`/api/v1/releases/${created.body.release.id}`, { token: ctx.token });
     expect(afterTick.body.release.status).toBe("paused");
   });
+
+  it("records real audit events for a create, a manual rollback, and a channel config change, readable via GET /apps/:appId/audit-log", async () => {
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("audit-log-target"),
+    });
+    await jsonRequest(`/api/v1/releases/${created.body.release.id}/rollback`, { method: "POST", token: ctx.token });
+    await jsonRequest(`/api/v1/apps/${ctx.appId}/channels/${ctx.productionChannelId}`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ requireApproval: true }),
+    });
+    // Undo that gate immediately — this test's shared production channel is reused by every other
+    // test in this file, and leaving requireApproval on would break every one of them.
+    await jsonRequest(`/api/v1/apps/${ctx.appId}/channels/${ctx.productionChannelId}`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ requireApproval: false }),
+    });
+
+    const log = await jsonRequest(`/api/v1/apps/${ctx.appId}/audit-log?limit=500`, { token: ctx.token });
+    expect(log.status).toBe(200);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const entries: any[] = log.body.entries;
+
+    const createEntry = entries.find((e) => e.action === "release.create" && e.targetId === created.body.release.id);
+    expect(createEntry).toBeTruthy();
+    expect(createEntry.actorName).toBeTruthy(); // a real dashboard user, not "system"
+    expect(createEntry.metadata.label).toBe(created.body.release.label);
+
+    const rollbackEntry = entries.find(
+      (e) => e.action === "release.rollback_manual" && e.targetId === created.body.release.id,
+    );
+    expect(rollbackEntry).toBeTruthy();
+
+    const configEntries = entries.filter((e) => e.action === "channel.require_approval_changed");
+    expect(configEntries.length).toBeGreaterThanOrEqual(2); // the on, then the off, above
+    expect(configEntries[0].metadata.requireApproval).toBe(false); // newest first
+    expect(configEntries[1].metadata.requireApproval).toBe(true);
+  });
+
+  it("crash-triggered auto-rollback records a system audit event (no actor, not a missing one)", async () => {
+    await jsonRequest(`/api/v1/apps/${ctx.appId}/auto-rollback-config`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ minSampleSize: 2, crashRateThreshold: 0.5 }),
+    });
+    const crashRelease = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("audit-log-crash-target"),
+    });
+    const apiKey = await deviceApiKeyFor(ctx);
+    for (let i = 0; i < 2; i++) {
+      await app.request("/api/v1/report-status", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-beacon-key": apiKey },
+        body: JSON.stringify({
+          appId: ctx.appId,
+          deviceId: `audit-crash-device-${i}`,
+          releaseId: crashRelease.body.release.id,
+          event: "crash_detected",
+        }),
+      });
+    }
+
+    const log = await jsonRequest(`/api/v1/apps/${ctx.appId}/audit-log?limit=500`, { token: ctx.token });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const entry = (log.body.entries as any[]).find(
+      (e) => e.action === "release.rollback_auto" && e.targetId === crashRelease.body.release.id,
+    );
+    expect(entry).toBeTruthy();
+    expect(entry.actorName).toBeNull(); // system-initiated, not a dashboard session
+  });
 });
 
 /** Device-facing routes are authenticated by API key, not the dashboard session — mints a real

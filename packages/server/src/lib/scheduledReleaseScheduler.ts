@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { db, releases } from "@beacon/db";
+import { recordAuditEvent } from "./auditLog.js";
 
 /**
  * The background half of scheduled releases: a release uploaded now but meant to go live later
@@ -17,7 +18,7 @@ export async function runScheduledReleaseTick(now: Date = new Date()): Promise<v
   });
 
   for (const release of due) {
-    await db
+    const [activated] = await db
       .update(releases)
       .set({
         status: "active",
@@ -28,7 +29,27 @@ export async function runScheduledReleaseTick(now: Date = new Date()): Promise<v
       // optimistic-concurrency guard the crash-rollback path uses — if something else already
       // moved this release off "scheduled" between the query and this update (a manual PATCH
       // landing in the same instant), this simply becomes a no-op rather than clobbering it.
-      .where(and(eq(releases.id, release.id), eq(releases.status, "scheduled")));
+      .where(and(eq(releases.id, release.id), eq(releases.status, "scheduled")))
+      .returning();
+    if (!activated) continue; // lost the race to a manual change — nothing to log
+
+    const channel = await db.query.channels.findFirst({
+      where: (t, { eq: eqFn }) => eqFn(t.id, release.channelId),
+      with: { app: { columns: { id: true, orgId: true } } },
+    });
+    if (channel) {
+      // System-initiated — actorUserId: null is the real, meaningful value (see auditLog.ts's
+      // module doc comment), the same convention the crash-triggered auto-rollback uses.
+      await recordAuditEvent({
+        orgId: channel.app.orgId,
+        appId: channel.app.id,
+        actorUserId: null,
+        action: "release.scheduled_activation",
+        targetType: "release",
+        targetId: release.id,
+        metadata: { label: release.label, channelName: channel.name },
+      });
+    }
   }
 }
 

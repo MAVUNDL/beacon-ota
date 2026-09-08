@@ -7,6 +7,7 @@ import { generateSigningKeyPair } from "@beacon/core";
 import { PlatformEnum } from "@beacon/shared";
 import { encryptPrivateKey } from "../lib/masterKey.js";
 import { generateApiKey } from "../auth.js";
+import { listAuditLog, recordAuditEvent } from "../lib/auditLog.js";
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount patterns
 // ("/apps", "/apps/*") directly on the top-level app — see index.ts's comment for why a `"*"`
@@ -122,6 +123,22 @@ appsRoutes.patch("/:appId/auto-rollback-config", zValidator("json", AutoRollback
     .returning();
 
   if (!updated) return c.json({ error: "Not found" }, 404);
+
+  await recordAuditEvent({
+    orgId,
+    appId: updated.id,
+    actorUserId: c.get("session").userId,
+    action: "app.auto_rollback_config_changed",
+    targetType: "app",
+    targetId: updated.id,
+    metadata: {
+      minSampleSize: updated.autoRollbackMinSampleSize,
+      crashRateThreshold: updated.autoRollbackCrashRateThreshold,
+      observationWindowMs: updated.autoRollbackObservationWindowMs,
+      webhookUrlSet: updated.webhookUrl != null,
+    },
+  });
+
   const { signingPrivateKeyEncrypted: _omit, ...safeApp } = updated;
   return c.json({ app: safeApp });
 });
@@ -160,6 +177,17 @@ appsRoutes.patch("/:appId/channels/:channelId", zValidator("json", UpdateChannel
     .where(and(eq(channels.id, c.req.param("channelId")), eq(channels.appId, c.req.param("appId"))))
     .returning();
   if (!updated) return c.json({ error: "Not found" }, 404);
+
+  await recordAuditEvent({
+    orgId: c.get("orgId"),
+    appId: c.req.param("appId"),
+    actorUserId: c.get("session").userId,
+    action: "channel.require_approval_changed",
+    targetType: "channel",
+    targetId: updated.id,
+    metadata: { channelName: updated.name, requireApproval: updated.requireApproval },
+  });
+
   return c.json({ channel: updated });
 });
 
@@ -281,4 +309,17 @@ appsRoutes.delete("/:appId/members/:userId", async (c) => {
     .returning({ id: appMembers.id });
   if (result.length === 0) return c.json({ error: "Not found" }, 404);
   return c.json({ removed: true });
+});
+
+// ---------------------------------------------------------------------------
+// Audit log — "who did what, when". See packages/server/src/lib/auditLog.ts for exactly which
+// actions get recorded and why it's deliberately not a catch-all activity feed.
+// ---------------------------------------------------------------------------
+
+appsRoutes.get("/:appId/audit-log", async (c) => {
+  const app = await loadOwnedApp(c.req.param("appId"), c.get("orgId"));
+  if (!app) return c.json({ error: "Not found" }, 404);
+
+  const entries = await listAuditLog(app.id, Math.min(Number(c.req.query("limit") ?? 100), 500));
+  return c.json({ entries });
 });

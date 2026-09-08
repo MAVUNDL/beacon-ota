@@ -13,6 +13,7 @@ import { computeBundleDiff, findComparisonRelease } from "../lib/bundleDiff.js";
 import { computeSourceDiff } from "../lib/sourceDiff.js";
 import { CLEARED_RAMP_FIELDS } from "../lib/rolloutRampScheduler.js";
 import { hasBlockingFindings, scanForSecrets } from "../lib/secretScan.js";
+import { listAuditLog, recordAuditEvent } from "../lib/auditLog.js";
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount patterns
 // ("/channels/*", "/releases/*") directly on the top-level app — see index.ts's comment for why
@@ -270,6 +271,16 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
     })
     .returning();
 
+  await recordAuditEvent({
+    orgId: c.get("orgId"),
+    appId: owned.app.id,
+    actorUserId: c.get("session").userId,
+    action: "release.create",
+    targetType: "release",
+    targetId: release.id,
+    metadata: { label: release.label, channelName: owned.channel.name, status: release.status },
+  });
+
   return c.json({ release }, 201);
 });
 
@@ -362,6 +373,21 @@ releaseRoutes.post("/releases/:releaseId/promote", zValidator("json", PromoteRel
     return c.json({ error: "Source release's bundle is no longer available in storage" }, 409);
   }
 
+  await recordAuditEvent({
+    orgId: c.get("orgId"),
+    appId: owned.app.id,
+    actorUserId: c.get("session").userId,
+    action: "release.promote",
+    targetType: "release",
+    targetId: promoted.id,
+    metadata: {
+      fromLabel: owned.release.label,
+      fromChannelName: owned.channel.name,
+      toLabel: promoted.label,
+      toChannelName: targetChannel.name,
+    },
+  });
+
   return c.json({ release: promoted }, 201);
 });
 
@@ -395,6 +421,20 @@ releaseRoutes.post("/releases/:releaseId/rollback", async (c) => {
     release: { id: owned.release.id, label: owned.release.label, channelId: owned.channel.id },
     recoveryRelease: recoveryRelease ? { id: recoveryRelease.id, label: recoveryRelease.label } : null,
     occurredAt: new Date().toISOString(),
+  });
+
+  await recordAuditEvent({
+    orgId: c.get("orgId"),
+    appId: owned.app.id,
+    actorUserId: c.get("session").userId,
+    action: "release.rollback_manual",
+    targetType: "release",
+    targetId: owned.release.id,
+    metadata: {
+      label: owned.release.label,
+      channelName: owned.channel.name,
+      recoveryLabel: recoveryRelease?.label ?? null,
+    },
   });
 
   return c.json({ release: updated, recoveryRelease });
@@ -432,6 +472,16 @@ releaseRoutes.post("/releases/:releaseId/approve", async (c) => {
     .where(eq(releases.id, owned.release.id))
     .returning();
 
+  await recordAuditEvent({
+    orgId: c.get("orgId"),
+    appId: owned.app.id,
+    actorUserId: c.get("session").userId,
+    action: "release.approve",
+    targetType: "release",
+    targetId: owned.release.id,
+    metadata: { label: owned.release.label, channelName: owned.channel.name, resultingStatus: nextStatus },
+  });
+
   return c.json({ release: updated });
 });
 
@@ -453,6 +503,16 @@ releaseRoutes.post("/releases/:releaseId/reject", async (c) => {
     .set({ status: "disabled", rolloutPercentage: 0 })
     .where(eq(releases.id, owned.release.id))
     .returning();
+
+  await recordAuditEvent({
+    orgId: c.get("orgId"),
+    appId: owned.app.id,
+    actorUserId: c.get("session").userId,
+    action: "release.reject",
+    targetType: "release",
+    targetId: owned.release.id,
+    metadata: { label: owned.release.label, channelName: owned.channel.name },
+  });
 
   return c.json({ release: updated });
 });
