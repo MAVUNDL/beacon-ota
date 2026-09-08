@@ -21,6 +21,7 @@ import { useBreadcrumbs } from "@/lib/breadcrumb-context";
 import { diffSavingsPercent, formatBytes, formatDateTime } from "@/lib/utils";
 import { AdoptionChart } from "@/components/charts/adoption-chart";
 import { EventBreakdownChart } from "@/components/charts/event-breakdown-chart";
+import { AllowlistDialog } from "@/components/allowlist-dialog";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PromoteReleaseDialog } from "@/components/promote-release-dialog";
 import { QaTestLab } from "@/components/qa-test-lab";
@@ -181,6 +182,7 @@ export default function ReleaseDetailPage() {
               channels={channelsData.channels}
             />
           )}
+          <AllowlistDialog releaseId={release.id} releaseLabel={release.label} />
           <Button variant="destructive" disabled={isTerminal} onClick={() => setRollbackOpen(true)}>
             <RotateCcw /> Rollback
           </Button>

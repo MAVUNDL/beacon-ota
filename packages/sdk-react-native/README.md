@@ -691,8 +691,9 @@ the server ever read or wrote it — `check-for-update` only ever consulted the 
 `releases.rolloutPercentage` column. `packages/server/src/lib/rolloutRules.ts` is the missing
 read/write layer for the `"allowlist"` case: `GET/POST /releases/:releaseId/allowlist`,
 `DELETE /releases/:releaseId/allowlist/:deviceId` (CLI: `beacon releases allowlist
-add/list/remove`; no dashboard UI yet — `api.releases.allowlist.*` is wired in `lib/api.ts` for
-when there is).
+add/list/remove`; dashboard: a "Canary allowlist" dialog on the release detail page —
+`apps/dashboard/components/allowlist-dialog.tsx` — with an add-by-device-id form and a
+remove-per-row list, badge-counted on the trigger button).
 
 The actual targeting logic lives in `@beacon/core`'s new `isReleaseAvailableToDevice`
 (`packages/core/src/rollout.ts`), layered on top of the existing `assignRollout` rather than
@@ -709,7 +710,10 @@ Verified live end-to-end via the CLI against the real running server: added two 
 real release's allowlist, listed them back, removed one, confirmed the list updated — and covered
 by an integration test that a genuinely 0%-rollout release is offered to an allowlisted device via
 a real `check-for-update` call while a non-allowlisted device correctly sees `updateAvailable:
-false`, with removal correctly reverting to that same "hidden" behavior.
+false`, with removal correctly reverting to that same "hidden" behavior. The dashboard dialog was
+verified live in a real browser too: opened it on a real (rolled-back, 0%-rollout) release, added a
+device id, watched it appear in the list and the trigger button pick up a `(1)` count badge,
+removed it, and confirmed both the list and the button reverted to their empty state.
 
 ## Per-app team members
 
