@@ -141,6 +141,17 @@ identical to the source's; and per-app collaborator roles, additive to a user's 
 verified via a real second org member added to and removed from one app. Full narrative in
 `packages/sdk-react-native/README.md`.
 
+A fourth pass built the dashboard UI for the last two of those (promote, team members) plus a real
+`next build` and a real logged-in browser session against the live dev server — not just typechecked
+components. A "Promote to channel…" dialog on the release detail page (deliberately named to stay
+distinct from that page's pre-existing, unrelated "Promote to 100%" rollout button) promoted a real
+release from `production` to `staging` and landed on the new release's own page showing "promoted
+from another channel" and a genuinely recomputed 28-byte diff. A new per-app Team page — linked from
+the app sidebar next to Devices/Analytics — added a real second org member as `admin`, watched them
+appear in the table, removed them, and watched the table return to empty. ("Buckets" from that same
+competitor video turned out to already be Beacon's `channels` — see `docs/feature-comparison.md`'s
+note on it rather than a new concept worth building.)
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via
@@ -155,8 +166,6 @@ verified via a real second org member added to and removed from one app. Full na
   docker-compose-backed test suite that codifies what this session verified by hand.
 - The `beacon` CLI has no API-key management commands (`apps create`/`deploy`/`rollout`/etc. all
   exist; creating a device-facing API key currently requires the dashboard).
-- Promoting a release across channels and per-app team membership are real, live-verified server +
-  CLI features (`beacon releases promote`, `beacon apps members`) with no dashboard UI yet.
 - No hosted/managed offering — this is self-hosted only, by design.
 
 ## License

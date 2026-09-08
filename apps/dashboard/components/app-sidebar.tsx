@@ -151,6 +151,13 @@ export function AppSidebar({
                       collapsed={false}
                       active={pathname === `/apps/${app.id}/analytics`}
                     />
+                    <NavLink
+                      href={`/apps/${app.id}/team`}
+                      icon={Users}
+                      label="Team"
+                      collapsed={false}
+                      active={pathname === `/apps/${app.id}/team`}
+                    />
                   </div>
                 )}
               </div>

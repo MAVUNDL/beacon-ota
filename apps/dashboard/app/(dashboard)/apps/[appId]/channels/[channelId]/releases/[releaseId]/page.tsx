@@ -22,6 +22,7 @@ import { diffSavingsPercent, formatBytes, formatDateTime } from "@/lib/utils";
 import { AdoptionChart } from "@/components/charts/adoption-chart";
 import { EventBreakdownChart } from "@/components/charts/event-breakdown-chart";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { PromoteReleaseDialog } from "@/components/promote-release-dialog";
 import { QaTestLab } from "@/components/qa-test-lab";
 import { ReleaseStatusBadge } from "@/components/release-status-badge";
 import { RolloutSlider } from "@/components/rollout-slider";
@@ -140,6 +141,8 @@ export default function ReleaseDetailPage() {
           </div>
           <p className="text-muted-foreground mt-1 text-sm">
             Targets {release.targetAppVersion} · Shipped {formatDateTime(release.createdAt)}
+            {release.authorName && <> by {release.authorName}</>}
+            {release.promotedFromReleaseId && <> · promoted from another channel</>}
           </p>
           {release.description && <p className="mt-2 max-w-2xl text-sm">{release.description}</p>}
         </div>
@@ -159,6 +162,14 @@ export default function ReleaseDetailPage() {
             <Button variant="outline" disabled={isMutatingStatus} onClick={promoteToFull}>
               <Zap /> Promote to 100%
             </Button>
+          )}
+          {channelsData && (
+            <PromoteReleaseDialog
+              release={release}
+              appId={appId}
+              currentChannelId={channelId}
+              channels={channelsData.channels}
+            />
           )}
           <Button variant="destructive" disabled={isTerminal} onClick={() => setRollbackOpen(true)}>
             <RotateCcw /> Rollback

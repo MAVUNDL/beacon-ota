@@ -12,7 +12,7 @@ import type { Release } from "@beacon/shared";
 import { RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, type ReleaseWithAuthor } from "@/lib/api";
 import { formatDateTime } from "@/lib/utils";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ReleaseStatusBadge } from "@/components/release-status-badge";
@@ -29,10 +29,10 @@ export function ReleaseTable({
 }: {
   appId: string;
   channelId: string;
-  releases: Release[];
+  releases: ReleaseWithAuthor[];
   onChanged: () => void;
 }) {
-  const [rollbackTarget, setRollbackTarget] = React.useState<Release | null>(null);
+  const [rollbackTarget, setRollbackTarget] = React.useState<ReleaseWithAuthor | null>(null);
   const [isRollingBack, setIsRollingBack] = React.useState(false);
 
   async function confirmRollback() {
@@ -50,7 +50,7 @@ export function ReleaseTable({
     }
   }
 
-  const columns = React.useMemo<ColumnDef<Release>[]>(
+  const columns = React.useMemo<ColumnDef<ReleaseWithAuthor>[]>(
     () => [
       {
         accessorKey: "label",
@@ -92,6 +92,13 @@ export function ReleaseTable({
         accessorKey: "targetAppVersion",
         header: "Targets",
         cell: ({ row }) => <span className="text-muted-foreground text-sm">{row.original.targetAppVersion}</span>,
+      },
+      {
+        accessorKey: "authorName",
+        header: "Author",
+        cell: ({ row }) => (
+          <span className="text-muted-foreground text-sm">{row.original.authorName ?? "—"}</span>
+        ),
       },
       {
         accessorKey: "createdAt",

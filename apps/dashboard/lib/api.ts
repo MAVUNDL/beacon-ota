@@ -118,6 +118,23 @@ function safeJsonParse(text: string): unknown {
 
 export type AuthUser = Pick<User, "id" | "name" | "email" | "role"> & { orgId?: string };
 
+/** A per-app collaborator row — additive to the user's org-wide role (see
+ *  packages/db/src/schema.ts's `appMembers` comment). Not part of `@beacon/shared`'s Zod schemas
+ *  since it's purely a dashboard-facing join shape, the same way `authorName` on `Release` is. */
+export type AppMember = {
+  id: string;
+  appId: string;
+  userId: string;
+  role: UserRole;
+  createdAt: string;
+  name: string;
+  email: string;
+};
+
+/** `Release` plus the `authorName` the server joins in on read (see
+ *  `packages/server/src/routes/releases.ts`'s `withAuthorName`). */
+export type ReleaseWithAuthor = Release & { authorName: string | null };
+
 export const api = {
   auth: {
     signup: (body: { orgName: string; name: string; email: string; password: string }) =>
@@ -160,12 +177,24 @@ export const api = {
       revoke: (keyId: string) =>
         request<{ revoked: true }>(`/apps/api-keys/${keyId}`, { method: "DELETE" }),
     },
+
+    // Per-app collaborator roles — additive to a user's org-wide role. See the `appMembers`
+    // comment in packages/db/src/schema.ts for why this is separate from `orgs.addMember` below
+    // (which creates a brand-new account org-wide; this only grants an *existing* org member
+    // access to one specific app).
+    members: {
+      list: (appId: string) => request<{ members: AppMember[] }>(`/apps/${appId}/members`),
+      add: (appId: string, body: { userId: string; role: UserRole }) =>
+        request<{ member: AppMember }>(`/apps/${appId}/members`, { method: "POST", json: body }),
+      remove: (appId: string, userId: string) =>
+        request<{ removed: true }>(`/apps/${appId}/members/${userId}`, { method: "DELETE" }),
+    },
   },
 
   channels: {
     releases: {
       list: (channelId: string, limit = 100) =>
-        request<{ releases: Release[] }>(`/channels/${channelId}/releases?limit=${limit}`),
+        request<{ releases: ReleaseWithAuthor[] }>(`/channels/${channelId}/releases?limit=${limit}`),
       create: (channelId: string, formData: FormData) =>
         request<{ release: Release }>(`/channels/${channelId}/releases`, {
           method: "POST",
@@ -175,13 +204,17 @@ export const api = {
   },
 
   releases: {
-    get: (releaseId: string) => request<{ release: Release }>(`/releases/${releaseId}`),
+    get: (releaseId: string) => request<{ release: ReleaseWithAuthor }>(`/releases/${releaseId}`),
     update: (
       releaseId: string,
       body: { rolloutPercentage?: number; status?: ReleaseStatus; description?: string },
     ) => request<{ release: Release }>(`/releases/${releaseId}`, { method: "PATCH", json: body }),
     rollback: (releaseId: string) =>
       request<{ release: Release }>(`/releases/${releaseId}/rollback`, { method: "POST" }),
+    // Copies an already-uploaded, already-signed release into a different channel of the same
+    // app — no re-upload. See packages/server/src/routes/releases.ts's `promote` handler doc.
+    promote: (releaseId: string, body: { targetChannelId: string; rolloutPercentage?: number }) =>
+      request<{ release: Release }>(`/releases/${releaseId}/promote`, { method: "POST", json: body }),
     analytics: (releaseId: string) =>
       request<{
         releaseId: string;

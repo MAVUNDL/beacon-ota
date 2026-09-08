@@ -578,6 +578,15 @@ correctly on-device regardless of which channel it travels through) — only the
 genuinely recomputed, since a diff is always relative to the *target* channel's own previous
 release, which is very likely a different lineage of bytes entirely.
 
+Dashboard UI: a "Promote to channel…" button on the release detail page
+(`apps/dashboard/components/promote-release-dialog.tsx`) — named that way, not just "Promote", to
+stay distinct from the same page's pre-existing "Promote to 100%" button, which does something
+unrelated (bump this same release's rollout within its current channel). Opens a dialog with a
+target-channel picker and a rollout slider; on success, navigates straight to the new release's own
+detail page. Verified live in a real browser: promoted release #11 from `production` to `staging`
+at 10% and landed on the new release (`#2` in staging) showing "promoted from another channel",
+the correct rollout, and a genuinely small recomputed diff (28 bytes) against staging's own history.
+
 ## Per-app team members
 
 `GET/POST /apps/:appId/members`, `DELETE /apps/:appId/members/:userId` — additive, per-app
@@ -587,8 +596,12 @@ collaborator roles on top of a user's existing org-wide role (see `packages/db/s
 across orgs — every route re-checks the target app's `orgId` and the target user's `orgId` before
 touching anything. Verified live: added a second real org member to one app as `admin`, listed
 it back, confirmed adding a user from outside the org correctly 404s, then removed the membership
-and confirmed the list emptied again. No dashboard UI yet — API- and CLI-reachable only so far;
-see "Known gaps" below.
+and confirmed the list emptied again. Dashboard UI now included too (`apps/dashboard/app/
+(dashboard)/apps/[appId]/team/page.tsx`, linked from the app sidebar) — an "Add member" dialog that
+picks from *existing* org members (distinct from `/settings/team`'s invite dialog, which creates a
+brand-new account), and a table with a `Remove` action per row. Verified live in a real browser
+against the real dev server: added a real second org member as `admin`, saw them appear in the
+table, removed them, watched the table return to its empty state.
 
 ## Device id strategy
 
@@ -699,10 +712,9 @@ hasn't been attempted here.
   `BeaconUpdaterProvider.tsx`) is typechecked and built on independently-verified primitives, but
   hasn't itself been exercised in a real linked app the way the rest of the Android path has — see
   that section above.
-- Promoting a release and adding a per-app member are both real, live-verified server + CLI
-  features (see their sections above) with **no dashboard UI yet** — `apps/dashboard` has no
-  "Promote" button or team-members screen wired to `POST /releases/:id/promote` /
-  `GET|POST /apps/:id/members` yet. API-and-CLI-only until that's built.
+- Promoting a release and adding a per-app member now have dashboard UI too (a "Promote to
+  channel…" dialog and a per-app Team page — see their sections above), verified live in a real
+  browser against the real dev server, in addition to the CLI/API paths.
 - `restartApp()` is declared on iOS (`BeaconUpdater.swift`/`.m`) for API-surface parity but, like
   `applyUpdate`'s `"immediate"` case, its actual reload is the same open `TODO(project-specific)` —
   needs a real Mac to make a real choice, same as everywhere else iOS is marked this way.
