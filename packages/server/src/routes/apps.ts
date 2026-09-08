@@ -8,12 +8,21 @@ import { PlatformEnum } from "@beacon/shared";
 import { encryptPrivateKey } from "../lib/masterKey.js";
 import { generateApiKey } from "../auth.js";
 
+// Auth: requireSession is applied in index.ts against this router's concrete mount patterns
+// ("/apps", "/apps/*") directly on the top-level app — see index.ts's comment for why a `"*"`
+// registered on this router (or on any wrapper app) mounted at a root-ish prefix isn't safely
+// scoped by Hono and leaked into sibling routers instead.
 export const appsRoutes = new Hono();
 
 appsRoutes.get("/", async (c) => {
   const orgId = c.get("orgId");
   const rows = await db.query.apps.findMany({ where: (t, { eq: eqFn }) => eqFn(t.orgId, orgId) });
-  return c.json({ apps: rows });
+  // FIX: this previously returned raw rows, including `signingPrivateKeyEncrypted` — an
+  // org member's browser had no reason to ever receive that blob. GET /:appId and POST / already
+  // stripped it; this list endpoint just hadn't been kept in sync. Found via a real API
+  // inspection while wiring up an end-to-end demo, not a synthetic review.
+  const safeApps = rows.map(({ signingPrivateKeyEncrypted: _omit, ...safeApp }) => safeApp);
+  return c.json({ apps: safeApps });
 });
 
 const CreateAppSchema = z.object({

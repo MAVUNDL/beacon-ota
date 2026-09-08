@@ -8,6 +8,12 @@ import { assignRollout, matchesRange, shouldAutoRollback } from "@beacon/core";
 /**
  * The two endpoints the RN SDK actually calls at runtime (packages/sdk-react-native). Auth is
  * `X-Beacon-Key` (see requireApiKey in ../auth.ts), not the dashboard's JWT.
+ *
+ * Auth: requireApiKey is applied in index.ts against this router's exact concrete paths
+ * ("/check-for-update", "/report-status") directly on the top-level app — see index.ts's comment
+ * for the full story: a "*" on a wrapper (or on this router itself) mounted at "/" is NOT safely
+ * scoped by Hono and leaked requireSession into this router, so no real device request could ever
+ * have succeeded until this was fixed.
  */
 export const deviceApiRoutes = new Hono();
 

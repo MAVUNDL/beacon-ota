@@ -4,6 +4,9 @@ import { zValidator } from "@hono/zod-validator";
 import { db, users } from "@beacon/db";
 import { hashPassword } from "../auth.js";
 
+// Auth: requireSession is applied in index.ts against this router's concrete mount pattern
+// ("/orgs/*") directly on the top-level app — see index.ts's comment for why a `"*"` on this
+// router mounted at "/" isn't safely scoped by Hono and leaked into siblings.
 export const orgsRoutes = new Hono();
 
 orgsRoutes.get("/me", async (c) => {

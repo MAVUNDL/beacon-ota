@@ -25,23 +25,32 @@ app.use("/storage/*", serveStatic({ root: process.env.BEACON_LOCAL_STORAGE_DIR ?
 
 const api = new Hono();
 
-// Public (no auth): signup/login mint a session; everything else under /auth requires one.
+// Public (no auth): signup/login mint a session; GET /auth/me requires one, applied to just that
+// one route directly (see routes/auth.ts).
 api.route("/auth", authRoutes);
 
-// Dashboard API — JWT bearer session, org-scoped.
-const dashboardApi = new Hono();
-dashboardApi.use("*", requireSession);
-dashboardApi.route("/apps", appsRoutes);
-dashboardApi.route("/", releaseRoutes);
-dashboardApi.route("/orgs", orgsRoutes);
-dashboardApi.route("/", qaSessionRoutes);
-api.route("/", dashboardApi);
+// Auth is applied here, against explicit CONCRETE path patterns on the top-level `api` app —
+// deliberately not via a `"*"` middleware on a wrapper app (or even directly on a leaf router)
+// mounted at prefix "/". Two earlier attempts at this both leaked: a `"*"` registered anywhere
+// (a wrapper app, or a leaf router itself) that ends up mounted at "/" is NOT scoped by Hono to
+// just that app/router's own routes — a "/" mount prefix adds no distinguishing path segment, so
+// the wildcard matches literally everything else mounted on the same parent too. Concretely,
+// requireSession (registered first) was matching and short-circuiting every request under "/",
+// including the device API's — confirmed via a real device failing to check for updates with
+// requireSession's "Missing bearer token" instead of ever reaching deviceApiRoutes. Explicit
+// patterns below have no such ambiguity: each only matches the real paths it names.
+for (const pattern of ["/apps", "/apps/*", "/channels/*", "/releases/*", "/orgs/*", "/qa-sessions/*"]) {
+  api.use(pattern, requireSession);
+}
+for (const pattern of ["/check-for-update", "/report-status"]) {
+  api.use(pattern, requireApiKey);
+}
 
-// Device-facing API — X-Beacon-Key, called by the RN SDK at runtime.
-const deviceApi = new Hono();
-deviceApi.use("*", requireApiKey);
-deviceApi.route("/", deviceApiRoutes);
-api.route("/", deviceApi);
+api.route("/apps", appsRoutes);
+api.route("/", releaseRoutes);
+api.route("/orgs", orgsRoutes);
+api.route("/", qaSessionRoutes);
+api.route("/", deviceApiRoutes);
 
 app.route("/api/v1", api);
 

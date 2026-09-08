@@ -8,6 +8,10 @@ import { db, qaTestSessions } from "@beacon/db";
  * QA test-lab: lets a tester load a not-yet-rolled-out release inside the app (via the RN SDK's
  * "preview" mode, targeting a specific releaseId regardless of rollout_percentage) and record a
  * pass/fail verdict before an operator ramps rollout_percentage up for everyone else.
+ *
+ * Auth: requireSession is applied in index.ts against this router's concrete mount patterns
+ * ("/releases/*", "/qa-sessions/*") directly on the top-level app — see index.ts's comment for
+ * why a `"*"` on this router mounted at "/" isn't safely scoped by Hono and leaked into siblings.
  */
 export const qaSessionRoutes = new Hono();
 

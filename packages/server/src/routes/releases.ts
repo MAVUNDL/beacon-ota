@@ -7,6 +7,9 @@ import { createBundleDiff, isValidRange, sha256Hex, signBundle } from "@beacon/c
 import { decryptPrivateKey } from "../lib/masterKey.js";
 import { storage } from "../lib/storage.js";
 
+// Auth: requireSession is applied in index.ts against this router's concrete mount patterns
+// ("/channels/*", "/releases/*") directly on the top-level app — see index.ts's comment for why
+// a `"*"` on this router mounted at "/" isn't safely scoped by Hono and leaked into siblings.
 export const releaseRoutes = new Hono();
 
 /** Loads a channel and confirms it (via its app) belongs to the caller's org. Returns null if not. */
