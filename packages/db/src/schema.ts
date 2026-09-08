@@ -203,6 +203,11 @@ export const releases = pgTable(
     // `beacon releases source`.
     commitSha: text("commit_sha"),
     sourcePatch: text("source_patch"),
+    // Server-side pattern scan of the uploaded bundle for accidentally-committed secrets (API
+    // keys, private key blocks, ...) — see packages/server/src/lib/secretScan.ts. Null means
+    // nothing matched; an empty array is never stored. Kept even after the release ships so the
+    // dashboard can still show what was flagged, not just whoever ran `beacon deploy` at the time.
+    secretScanFindings: jsonb("secret_scan_findings").$type<{ kind: string; severity: "high" | "medium"; redacted: string }[]>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     promotedAt: timestamp("promoted_at", { withTimezone: true }),
   },

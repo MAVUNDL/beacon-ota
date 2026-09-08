@@ -144,6 +144,13 @@ export const ReleaseSchema = z.object({
   // Best-effort, captured client-side by `beacon deploy` from the git checkout it ran in — null
   // whenever that wasn't a git repo. See packages/server/src/lib/sourceDiff.ts.
   commitSha: z.string().nullable(),
+  // Pattern-based secret scan of the uploaded bundle — null means nothing matched. See
+  // packages/server/src/lib/secretScan.ts. A "high" severity finding blocks the deploy outright
+  // unless overridden, so any finding stored here that survived to a real release is "medium", or
+  // "high" the uploader explicitly chose to ship anyway.
+  secretScanFindings: z
+    .array(z.object({ kind: z.string(), severity: z.enum(["high", "medium"]), redacted: z.string() }))
+    .nullable(),
   createdAt: z.coerce.date(),
   promotedAt: z.coerce.date().nullable(),
 });

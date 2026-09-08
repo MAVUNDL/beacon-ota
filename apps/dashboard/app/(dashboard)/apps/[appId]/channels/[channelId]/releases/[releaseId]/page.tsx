@@ -197,6 +197,21 @@ export default function ReleaseDetailPage() {
             {release.promotedFromReleaseId && <> · promoted from another channel</>}
           </p>
           {release.description && <p className="mt-2 max-w-2xl text-sm">{release.description}</p>}
+          {release.secretScanFindings && release.secretScanFindings.length > 0 && (
+            <div className="border-warning/40 bg-warning/10 mt-3 max-w-2xl rounded-md border p-3 text-xs">
+              <p className="text-warning font-medium">
+                ⚠ {release.secretScanFindings.length} possible secret{release.secretScanFindings.length === 1 ? "" : "s"} found in
+                this bundle
+              </p>
+              <ul className="text-muted-foreground mt-1 grid gap-0.5">
+                {release.secretScanFindings.map((f, i) => (
+                  <li key={i} className="font-mono">
+                    [{f.severity}] {f.kind}: {f.redacted}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap gap-2">

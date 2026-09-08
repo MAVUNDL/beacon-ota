@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import ora from "ora";
 import pc from "picocolors";
 import type { Release } from "@beacon/shared";
+import { ApiError } from "../api.js";
 import { buildClient, fail } from "../context.js";
 import { formatBytes, printKeyValue } from "../format.js";
 import { resolveApp, resolveChannel } from "../resolve.js";
@@ -18,6 +19,7 @@ interface DeployOpts {
   mandatory: boolean;
   description?: string;
   commit?: string;
+  allowSecrets: boolean;
   apiUrl?: string;
 }
 
@@ -177,6 +179,11 @@ export function registerDeployCommand(program: Command): void {
       "--commit <sha>",
       "Git commit this release was built from (defaults to `git rev-parse HEAD` in the current directory, best-effort)",
     )
+    .option(
+      "--allow-secrets",
+      "Deploy anyway if the bundle scan finds a high-severity possible secret (see the scan's own findings before using this)",
+      false,
+    )
     .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
     .action(async (opts: DeployOpts) => {
       const { client, resolved } = buildClient({ apiUrl: opts.apiUrl, app: opts.app, channel: opts.channel });
@@ -227,11 +234,19 @@ export function registerDeployCommand(program: Command): void {
       if (commitSha) form.append("commitSha", commitSha);
       if (sourcePatch) form.append("sourcePatch", sourcePatch);
       if (projectFilesJson) form.append("projectFiles", projectFilesJson);
+      if (opts.allowSecrets) form.append("ignoreSecretWarnings", "true");
 
       try {
         const { release } = await client.postForm<{ release: Release }>(`/channels/${channel.id}/releases`, form);
         spinner.succeed(`Deployed release #${release.label} to ${app.slug}/${channel.name}`);
         printReleaseSummary(release);
+        if (release.secretScanFindings && release.secretScanFindings.length > 0) {
+          console.log(pc.yellow(`⚠ ${release.secretScanFindings.length} possible secret(s) found in this bundle:`));
+          for (const finding of release.secretScanFindings) {
+            const severity = finding.severity === "high" ? pc.red("[high]") : pc.yellow("[medium]");
+            console.log(pc.yellow(`  ${severity} ${finding.kind}: ${finding.redacted}`));
+          }
+        }
         if (commitSha) {
           console.log(
             pc.dim(
@@ -250,9 +265,26 @@ export function registerDeployCommand(program: Command): void {
         }
       } catch (err) {
         spinner.fail("Deploy failed");
+        if (err instanceof ApiError && err.status === 422 && isSecretFindingsBody(err.body)) {
+          console.log(pc.red("Possible secrets found in this bundle — deploy blocked:"));
+          for (const finding of err.body.findings) {
+            const severity = finding.severity === "high" ? pc.red("[high]") : pc.yellow("[medium]");
+            console.log(`  ${severity} ${finding.kind}: ${finding.redacted}`);
+          }
+          console.log(pc.dim("If these are safe to ship, retry with --allow-secrets."));
+          process.exit(1);
+        }
         fail(err instanceof Error ? err.message : String(err));
       }
     });
+}
+
+interface SecretFindingsBody {
+  findings: { kind: string; severity: "high" | "medium"; redacted: string }[];
+}
+
+function isSecretFindingsBody(body: unknown): body is SecretFindingsBody {
+  return typeof body === "object" && body !== null && Array.isArray((body as { findings?: unknown }).findings);
 }
 
 function printReleaseSummary(release: Release): void {

@@ -1070,6 +1070,61 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(rejected.body.release.status).toBe("disabled");
     expect(rejected.body.release.rolloutPercentage).toBe(0);
   });
+
+  it("blocks a deploy with a high-severity secret in the bundle, and --allow-secrets (ignoreSecretWarnings) overrides it", async () => {
+    // AWS's own published example key from their docs — a real key *shape*, never a real secret.
+    const bundleWithKey = () => {
+      const form = new FormData();
+      const text = `${"x".repeat(5000)}\nvar awsKey = "AKIAIOSFODNN7EXAMPLE";`;
+      form.append("bundle", new Blob([Buffer.from(text)], { type: "application/javascript" }), "bundle.js");
+      return form;
+    };
+
+    const blocked = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: bundleWithKey(),
+    });
+    expect(blocked.status).toBe(422);
+    expect(blocked.body.findings).toHaveLength(1);
+    expect(blocked.body.findings[0].kind).toBe("AWS Access Key ID");
+    expect(blocked.body.findings[0].severity).toBe("high");
+    // Redacted, not the real value — never round-trips the actual secret text back to the client.
+    expect(blocked.body.findings[0].redacted).not.toBe("AKIAIOSFODNN7EXAMPLE");
+    expect(blocked.body.findings[0].redacted).not.toContain("IOSFODNN7EXAMPLE");
+
+    const overridden = (() => {
+      const form = bundleWithKey();
+      form.append("ignoreSecretWarnings", "true");
+      return form;
+    })();
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: overridden,
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.release.secretScanFindings).toHaveLength(1);
+    expect(created.body.release.secretScanFindings[0].kind).toBe("AWS Access Key ID");
+  });
+
+  it("warns but does not block on a medium-severity-only finding", async () => {
+    const form = new FormData();
+    // Three base64url-looking segments — shaped like a JWT, medium severity only.
+    const fakeJwt = "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJ0ZXN0In0.c2lnbmF0dXJlLXBsYWNlaG9sZGVyLXRleHQ";
+    const text = `${"x".repeat(5000)}\nvar token = "${fakeJwt}";`;
+    form.append("bundle", new Blob([Buffer.from(text)], { type: "application/javascript" }), "bundle.js");
+
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: form,
+    });
+    expect(created.status).toBe(201); // never blocked — medium severity only
+    expect(created.body.release.secretScanFindings).toHaveLength(1);
+    expect(created.body.release.secretScanFindings[0].kind).toBe("JSON Web Token");
+    expect(created.body.release.secretScanFindings[0].severity).toBe("medium");
+  });
 });
 
 /** Device-facing routes are authenticated by API key, not the dashboard session — mints a real

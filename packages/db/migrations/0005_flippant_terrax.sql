@@ -1,0 +1,1 @@
+ALTER TABLE "releases" ADD COLUMN "secret_scan_findings" jsonb;

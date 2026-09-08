@@ -12,6 +12,7 @@ import { notifyRollback } from "../lib/webhooks.js";
 import { computeBundleDiff, findComparisonRelease } from "../lib/bundleDiff.js";
 import { computeSourceDiff } from "../lib/sourceDiff.js";
 import { CLEARED_RAMP_FIELDS } from "../lib/rolloutRampScheduler.js";
+import { hasBlockingFindings, scanForSecrets } from "../lib/secretScan.js";
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount patterns
 // ("/channels/*", "/releases/*") directly on the top-level app — see index.ts's comment for why
@@ -119,6 +120,13 @@ const CreateReleaseSchema = z.object({
   // comment below. JSON-encoded array of {path, size, binary, content}, built client-side by
   // `beacon deploy` (packages/cli/src/commands/deploy.ts's computeProjectFilesSnapshot).
   projectFiles: z.string().max(MAX_PROJECT_FILES_JSON_BYTES).optional(),
+  // Overrides a high-severity secret-scan block — see secretScan.ts. Deliberately opt-in and
+  // explicit (never a default), the same way GitHub's push protection requires an explicit
+  // "allow" rather than silently accepting a flagged secret.
+  ignoreSecretWarnings: z
+    .string()
+    .optional()
+    .transform((v) => v === "true"),
 });
 
 releaseRoutes.post("/channels/:channelId/releases", async (c) => {
@@ -133,7 +141,16 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
 
   const parsed = CreateReleaseSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
-  const { targetAppVersion, isMandatory, rolloutPercentage, description, commitSha, sourcePatch, projectFiles } = parsed.data;
+  const {
+    targetAppVersion,
+    isMandatory,
+    rolloutPercentage,
+    description,
+    commitSha,
+    sourcePatch,
+    projectFiles,
+    ignoreSecretWarnings,
+  } = parsed.data;
 
   if (!isValidRange(targetAppVersion)) {
     return c.json({ error: `Invalid semver range: ${targetAppVersion}` }, 400);
@@ -141,6 +158,20 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
 
   const newBundle = Buffer.from(await bundleFile.arrayBuffer());
   const bundleHash = sha256Hex(newBundle);
+
+  // Scan before anything is persisted — a rejected deploy should leave no trace in storage. Real
+  // value here, not theoretical: an OTA release ships straight to every device on the rollout the
+  // moment it's live, with none of the code-review gate a normal PR merge already has.
+  const secretFindings = scanForSecrets(newBundle.toString("utf-8"));
+  if (hasBlockingFindings(secretFindings) && !ignoreSecretWarnings) {
+    return c.json(
+      {
+        error: "Possible secrets found in this bundle — deploy blocked. Review the findings below, or retry with --allow-secrets once you've confirmed they're safe to ship.",
+        findings: secretFindings,
+      },
+      422,
+    );
+  }
 
   const previousRelease = await db.query.releases.findFirst({
     where: (t, { eq: eqFn }) => eqFn(t.channelId, owned.channel.id),
@@ -220,6 +251,7 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
       description: description ?? null,
       commitSha: commitSha ?? null,
       sourcePatch: sourcePatch ?? null,
+      secretScanFindings: secretFindings.length > 0 ? secretFindings : null,
       createdByUserId: c.get("session").userId,
       promotedAt: !owned.channel.requireApproval && rolloutPercentage > 0 ? new Date() : null,
     })
