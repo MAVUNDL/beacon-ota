@@ -103,6 +103,19 @@ unreachable** due to a middleware-scoping bug in how two route groups were mount
 [`packages/sdk-react-native/README.md`](./packages/sdk-react-native/README.md)'s "complete,
 real OTA update" section for the full list and the exact fixes.
 
+A later pass made mandatory updates and auto-check-on-launch real rather than passive: the demo
+app now checks for updates on every cold start with no buttons, and a release flagged
+`--mandatory` is enforced with a real, forced Android process restart behind a non-dismissable
+"update in progress" UI — no manual force-stop/relaunch required. That pass caught a seventh real
+bug live: an early version of the forced-restart path killed the process (`Runtime.getRuntime()
+.exit(0)`) faster than Android's `SharedPreferences.apply()` could flush the just-applied release
+label to disk, so the device forgot it had already updated and looped — re-downloading and
+re-"applying" the same mandatory release every ~8 seconds (confirmed via `adb logcat` showing 22
+process restarts in just over a minute before it was caught). Fixed by making that one write
+synchronous (`.commit()`); re-verified from a clean install that it now settles after exactly one
+restart. Full narrative in `packages/sdk-react-native/README.md`'s "isMandatory enforcement"
+section.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via

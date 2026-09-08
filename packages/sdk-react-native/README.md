@@ -148,6 +148,55 @@ distinction matters) running on a real emulator. Concretely, in one continuous s
     this per build type) — local HTTP dev servers need a `network_security_config.xml` scoped to
     the dev host, not a blanket cleartext allowance.
 
+**Update — `isMandatory` enforcement and `installMode: "immediate"`/`"on_next_resume"` are now
+real, not just specified.** Earlier revisions of this SDK passed `isMandatory` through the wire
+schema untouched but never did anything with it, and both native files left the reload/restart
+step for `"immediate"`/`"on_next_resume"` as an explicit `TODO(project-specific)` (see "Known
+gaps" below for why). Both gaps have since been closed on Android and verified live:
+  - **The mechanism is a full process restart, not `ReactHost.reload()`.** `ReactHost.reload()`
+    (RN's New Architecture equivalent of `ReactInstanceManager
+    .recreateReactContextInBackground()`) was tried first and rejected after reading RN's own
+    source (`DefaultReactHost.getDefaultReactHost`): it bakes a `JSBundleLoader` into the
+    `ReactHost` once, at construction time, and caches that `ReactHost` in a process-lifetime
+    singleton. On a device's first-ever OTA update, that loader was built pointing at the bundle
+    baked into the APK's assets, because no OTA bundle file existed yet when the host app's
+    `MainApplication` first evaluated its lazy `reactHost` property — so a bare `reload()` there
+    would silently reload the *same old bundle*, not the one just committed, and never actually
+    apply the update. A real process restart (relaunch the launcher `Activity`, then
+    `Runtime.getRuntime().exit(0)` — the same technique `react-native-restart` uses) is correct on
+    both the first-ever update and every later one, and works for classic-bridge host apps too
+    (which have no `reactHost` at all). See `BeaconUpdaterModule.kt`'s `restartProcess()`/
+    `restartProcessOnNextResume()` doc comment for the full reasoning.
+  - **A real, previously-undiscovered bug was found and fixed while testing this live**, exactly
+    the kind unit tests can't catch: the first working version of `restartProcess()` called
+    `Runtime.getRuntime().exit(0)` immediately after `commitStagedBundle`'s
+    `SharedPreferences.Editor.apply()` (async — queues the disk write and returns immediately).
+    `apply()`'s write relies on Android's normal Activity-lifecycle hooks (`QueuedWork`) to get
+    flushed to disk before the process actually dies; a raw `Runtime.getRuntime().exit(0)` bypasses
+    those hooks entirely. The result, confirmed via `adb logcat`, was a genuine **infinite update
+    loop**: `currentBundleLabel` silently reverted to its pre-update value on every restart, so the
+    device never stopped reporting itself as out of date, re-downloaded and "re-applied" the exact
+    same mandatory release, and restarted again — 22 process starts in just over a minute before it
+    was caught and stopped. Fixed by switching that one write to the synchronous `.commit()` (this
+    method already runs off the JS/UI threads, so the small blocking-disk-write cost is safe to
+    pay) — re-tested from a clean install and confirmed it now settles after exactly **one**
+    restart, `currentBundleLabel` persists correctly, and the second boot's auto-check correctly
+    reports "up to date."
+  - **Full live test, mandatory update, zero manual taps**: a fresh release-mode install (showing
+    "VERSION 3", `currentBundleLabel: 0`) was launched with no interaction beyond tapping the
+    launcher icon. On mount it auto-called `checkForUpdate()`, found a real release deployed via
+    `beacon deploy --mandatory --rollout 100`, auto-downloaded it (the server sent the full ~1 MB
+    bundle rather than a diff, correctly, since this device's `0`-label base didn't match the
+    diff's base release), auto-applied it with `installMode: "immediate"` behind a non-dismissable
+    "Mandatory update in progress" modal (no button, and `Modal`'s `onRequestClose` is a no-op so
+    the Android back button can't escape it either), and the process restarted itself. The second
+    boot came up on a genuine purple "VERSION 4" banner, `currentBundleLabel: 7`, and its own
+    auto-check correctly reported "up to date" — no loop, no manual step anywhere in the sequence.
+    This is driven by `apps/../App.tsx`-equivalent demo code, not by this SDK forcing a UI on your
+    behalf — `isMandatory` enforcement is still a host-app policy decision (see `checkForUpdate()`'s
+    returned `UpdateInfo.isMandatory` in "Public API" below); this SDK makes that policy *possible
+    to enforce for real* rather than leaving `"immediate"` a no-op.
+
 **Verified — iOS native module** (real toolchain, via GitHub Actions macOS CI — no local Mac was
 available to build this on directly, so `.github/workflows/verify-ios-sdk.yml` does the same
 scaffold-and-link dance as the Android check above, but on a `macos-15` runner): the workflow
@@ -177,11 +226,10 @@ real, distinct bug:
   `applyDiffPatch`'s code path, only that everything compiles and links.
 
 **Still NOT built or run**:
-- Neither native file wires an actual "reload the app" mechanism for `installMode: "immediate"`/
-  `"on_next_resume"` — both leave an explicit `TODO(project-specific)` comment at that exact spot,
-  because the right choice (JS-only reload vs. full process relaunch) is a per-app decision
-  `hot-updater`/CodePush/Expo Updates each make differently, and none of the options can be
-  exercised without a real linked project.
+- **iOS** still leaves the reload/restart step for `installMode: "immediate"`/`"on_next_resume"` as
+  an explicit `TODO(project-specific)` — Android's is now real (see "Update" above), but the same
+  work (a process restart, or an iOS-appropriate equivalent) hasn't been ported to
+  `BeaconUpdater.swift`/`.m`, and can't be exercised without a real Mac + simulator/device.
 - The COPY/INSERT patch-replay loop in both native files mirrors
   `packages/core/src/delta.ts#applyBundlePatch` byte-for-byte and IS real, working logic (not a
   stub) — Android's has compiled and the module's other methods have been exercised live (see
@@ -482,9 +530,11 @@ hasn't been attempted here.
   `applyBundlePatch` (round-trip a real `createBundleDiff` output, sign a buffer with
   `packages/core/src/signing.ts#signBundle`, and confirm `verifyBundleSignature` accepts it /
   rejects a tampered copy).
-- The reload mechanism for `installMode: "immediate"`/`"on_next_resume"` is an open
-  `TODO(project-specific)` in both native files — pick one before shipping (see "What's verified"
-  above).
+- The reload/restart mechanism for `installMode: "immediate"`/`"on_next_resume"` is real and
+  verified live on **Android** (a full process restart — see "What's verified" above for why
+  `ReactHost.reload()` alone was tried and rejected). **iOS** still leaves this as an open
+  `TODO(project-specific)` in `BeaconUpdater.swift`/`.m` — port the same process-restart approach,
+  or an iOS-idiomatic equivalent, before shipping on that platform.
 - `getConstants()`'s `appVersion` reads `CFBundleShortVersionString`/`versionName` — if your app
   also cares about the build number (`CFBundleVersion`/`versionCode`) for `targetAppVersion`
   matching, that's a small, mechanical addition to both native files' `getConstants` and isn't

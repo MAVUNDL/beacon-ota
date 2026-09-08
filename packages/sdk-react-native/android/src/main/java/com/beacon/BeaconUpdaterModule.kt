@@ -3,12 +3,13 @@ package com.beacon
 /**
  * Native half of @beacon/sdk-react-native for Android.
  *
- * HONESTY NOTE (read this first): this file was written to compile against the RN native-module
- * APIs described in ../../../../../src/NativeBeaconUpdater.ts, but it has NOT been built — no
- * Android SDK / Gradle toolchain is available in this sandbox. It is careful, working-shaped
- * Kotlin, not a stub, but treat it as "specified, unverified" until it has gone through a real
- * Gradle sync and on-device run. See the package README's "What's verified vs.
- * specified-but-unbuilt" section.
+ * HONESTY NOTE (read this first): this file has since been built for real (`./gradlew
+ * assembleDebug`/`assembleRelease`), linked into a real scaffolded RN app, and run live on a real
+ * Android emulator — including a complete signed-bundle OTA update, a binary-diff update, and a
+ * mandatory update with a real forced process restart (see the package README's "What's verified
+ * vs. specified-but-unbuilt" section for the full narrative, including two real bugs that live
+ * runs — not code review — caught and fixed). Any method not explicitly called out as verified
+ * there should still be treated as "specified, reasoned-about, but not yet exercised live."
  *
  * Architecture note: implemented against the CLASSIC bridge (`ReactContextBaseJavaModule` +
  * `@ReactMethod`) rather than a Codegen-generated `NativeBeaconUpdaterSpec` base class. Under
@@ -23,13 +24,18 @@ package com.beacon
  * written directly rather than behind an extra indirection seam.
  */
 
+import android.app.Activity
+import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Bundle
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.UiThreadUtil
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.brotli.dec.BrotliInputStream
@@ -84,6 +90,52 @@ class BeaconUpdaterModule(reactContext: ReactApplicationContext) : ReactContextB
     private fun activeBundleFile() = File(supportDir(), "bundle-current.js")
     private fun lastGoodBundleFile() = File(supportDir(), "bundle-last-good.js")
     private fun stagingFile(suffix: String) = File(supportDir(), "staged-${UUID.randomUUID()}-$suffix.js")
+
+    // -----------------------------------------------------------------------------------------
+    // Restart — used by installMode "immediate" (right away) and "on_next_resume" (deferred via a
+    // one-shot Activity lifecycle callback below).
+    //
+    // Deliberately a full PROCESS restart (relaunch the launcher Activity, then kill this
+    // process), the same technique `react-native-restart` uses — NOT `ReactHost.reload()` /
+    // `ReactInstanceManager.recreateReactContextInBackground()`. Those only re-run the *existing*
+    // JS instance against whatever `JSBundleLoader` was baked in when the host's `ReactHost`/
+    // `ReactInstanceManager` was first constructed (see `DefaultReactHost.getDefaultReactHost` —
+    // it even caches that instance in a process-lifetime singleton). On a device's very first OTA
+    // update, that loader was built pointing at the bundle baked into the APK's assets, because no
+    // `bundle-current.js` existed yet at construction time — a `reload()` there would silently
+    // reload the SAME OLD bundle instead of the one just committed above, since the loader itself
+    // doesn't change without re-evaluating the host app's `getJSBundleFile()`/`jsBundleFilePath`
+    // logic from scratch. A real process restart is the only mechanism that's correct on both the
+    // first-ever update and every subsequent one, and it also works for host apps still on the
+    // classic bridge (`ReactInstanceManager`/`ReactNativeHost`), which have no `reactHost` at all.
+    // -----------------------------------------------------------------------------------------
+    private fun restartProcess() {
+        UiThreadUtil.runOnUiThread {
+            val context = reactApplicationContext.applicationContext
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            if (launchIntent != null) {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                context.startActivity(launchIntent)
+            }
+            Runtime.getRuntime().exit(0)
+        }
+    }
+
+    private fun restartProcessOnNextResume() {
+        val app = reactApplicationContext.applicationContext as? Application ?: return
+        app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                app.unregisterActivityLifecycleCallbacks(this)
+                restartProcess()
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
+    }
 
     // -----------------------------------------------------------------------------------------
     // Metadata (SharedPreferences — small scalar fields, no need for a JSON file on this platform)
@@ -315,34 +367,40 @@ class BeaconUpdaterModule(reactContext: ReactApplicationContext) : ReactContextB
                 staged.delete()
             }
 
-            prefs.edit()
+            // NOTE: .commit() (synchronous), deliberately NOT .apply() (async) — this exact write
+            // was the root cause of a real bug found while testing "immediate" mode live: .apply()
+            // queues the disk write and returns immediately, and `restartProcess()` below can call
+            // `Runtime.getRuntime().exit(0)` before that queued write ever reaches disk (it bypasses
+            // the normal Activity-lifecycle hooks Android relies on to flush pending `apply()`
+            // writes — see `QueuedWork` — so nothing else forces the flush first). The observed
+            // symptom was a genuine infinite loop: `currentBundleLabel` silently reverted to its
+            // pre-update value after every restart, so the device never stopped reporting itself as
+            // out of date, re-downloaded and re-"applied" the same mandatory release, and restarted
+            // again — confirmed via `adb logcat` showing a new process start every ~8-9 seconds. This
+            // method already runs off the JS/UI threads (no `executor.execute` wrapper needed for
+            // that reason), so the small synchronous-disk-write cost here is safe to pay.
+            val committed = prefs.edit()
                 .putString("previousGoodBundlePath", lastGood.absolutePath)
                 .putInt("previousGoodBundleLabel", currentBundleLabel())
                 .putInt("currentBundleLabel", label.toInt())
                 .putInt("pendingVerificationLabel", label.toInt())
                 .putString("pendingVerificationReleaseId", releaseId)
                 .putInt("bootAttempt", 0)
-                .apply()
+                .commit()
+            if (!committed) {
+                promise.reject("BEACON_COMMIT_FAILED", "SharedPreferences commit() returned false")
+                return
+            }
 
             when (installMode) {
                 "immediate" -> {
                     promise.resolve(null)
-                    // TODO(project-specific): trigger a reload. Common approaches:
-                    //   1. `ReactInstanceManager.recreateReactContextInBackground()` — reloads JS
-                    //      without killing the process (mirrors RN dev-menu "Reload").
-                    //   2. A full process restart (the approach community libraries like
-                    //      `react-native-restart` use: relaunch the launcher `Activity` and call
-                    //      `Runtime.getRuntime().exit(0)`), if native state also needs resetting.
-                    //   Left as a TODO — the right choice is app-specific and neither can be
-                    //   exercised without a real linked project.
+                    restartProcess()
                 }
                 "on_next_restart" -> promise.resolve(null)
                 "on_next_resume" -> {
                     promise.resolve(null)
-                    // TODO(project-specific): register a one-shot `Application.ActivityLifecycleCallbacks
-                    // .onActivityResumed` (or a `LifecycleObserver` on `ON_RESUME`) here that
-                    // triggers the same reload path as `"immediate"` above, then unregisters
-                    // itself. Omitted for the same reason as above.
+                    restartProcessOnNextResume()
                 }
                 else -> promise.resolve(null)
             }
