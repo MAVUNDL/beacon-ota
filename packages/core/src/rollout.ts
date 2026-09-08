@@ -18,3 +18,22 @@ export function assignRollout(deviceId: string, releaseId: string, percentage: n
   const bucket = hash.readUInt32BE(0) % 100;
   return bucket < percentage;
 }
+
+/**
+ * Canary/QA targeting, layered on top of `assignRollout` rather than replacing it: an explicitly
+ * allowlisted device always sees the release, *including* at `rolloutPercentage: 0` — that's the
+ * point of an allowlist (ship to QA's specific devices first, hidden from the percentage rollout
+ * entirely, before opening it up to anyone else at all) rather than just an early slice of the same
+ * percentage bucket. A non-allowlisted device falls through to the exact same deterministic
+ * percentage bucketing as before — this function is a strict superset of `assignRollout`'s
+ * behavior when `allowlistedDeviceIds` is empty.
+ */
+export function isReleaseAvailableToDevice(
+  deviceId: string,
+  releaseId: string,
+  rolloutPercentage: number,
+  allowlistedDeviceIds: readonly string[],
+): boolean {
+  if (allowlistedDeviceIds.includes(deviceId)) return true;
+  return assignRollout(deviceId, releaseId, rolloutPercentage);
+}

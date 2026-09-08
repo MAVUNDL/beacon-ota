@@ -112,4 +112,81 @@ export function registerReleasesCommands(program: Command): void {
         fail(err instanceof Error ? err.message : String(err));
       }
     });
+
+  // -----------------------------------------------------------------------------------------
+  // Canary/QA device allowlist — ship a release to specific test devices, hidden from everyone
+  // else (works even at --rollout 0, unlike percentage alone). See @beacon/core's
+  // `isReleaseAvailableToDevice` and packages/server/src/lib/rolloutRules.ts.
+  // -----------------------------------------------------------------------------------------
+  const allowlist = releases.command("allowlist").description("Manage a release's canary/QA device allowlist");
+
+  interface AllowlistOpts {
+    app?: string;
+    channel?: string;
+    release: string;
+    apiUrl?: string;
+  }
+
+  async function resolveReleaseByLabel(opts: AllowlistOpts) {
+    const { client, resolved } = buildClient({ apiUrl: opts.apiUrl, app: opts.app, channel: opts.channel });
+    const app = await resolveApp(client, resolved.appSlug);
+    const channel = await resolveChannel(client, app.id, resolved.defaultChannel);
+    const { releases: rows } = await client.get<{ releases: Release[] }>(`/channels/${channel.id}/releases`, {
+      limit: "200",
+    });
+    const release = rows.find((r) => r.label === Number(opts.release));
+    if (!release) fail(`No release #${opts.release} found in ${app.slug}/${channel.name}`);
+    return { client, release: release! };
+  }
+
+  allowlist
+    .command("add")
+    .description("Add device ids to a release's allowlist (POST /releases/:id/allowlist)")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .requiredOption("--device-id <id...>", "One or more device ids to add (repeat the flag or space-separate)")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: AllowlistOpts & { deviceId: string[] }) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      const { deviceIds } = await client.post<{ deviceIds: string[] }>(`/releases/${release.id}/allowlist`, {
+        deviceIds: opts.deviceId,
+      });
+      console.log(pc.green(`✔ Release #${release.label}'s allowlist now has ${deviceIds.length} device(s):`));
+      deviceIds.forEach((id) => console.log(`  ${pc.dim("-")} ${id}`));
+    });
+
+  allowlist
+    .command("list")
+    .description("List the device ids allowlisted for a release (GET /releases/:id/allowlist)")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: AllowlistOpts) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      const { deviceIds } = await client.get<{ deviceIds: string[] }>(`/releases/${release.id}/allowlist`);
+      if (deviceIds.length === 0) {
+        console.log(pc.dim(`Release #${release.label} has no allowlisted devices.`));
+        return;
+      }
+      console.log(`Release #${release.label}'s allowlisted devices:`);
+      deviceIds.forEach((id) => console.log(`  ${pc.dim("-")} ${id}`));
+    });
+
+  allowlist
+    .command("remove")
+    .description("Remove one device id from a release's allowlist (DELETE /releases/:id/allowlist/:deviceId)")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .requiredOption("--device-id <id>", "Device id to remove")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: AllowlistOpts & { deviceId: string }) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      const { deviceIds } = await client.delete<{ deviceIds: string[] }>(
+        `/releases/${release.id}/allowlist/${encodeURIComponent(opts.deviceId)}`,
+      );
+      console.log(pc.green(`✔ Removed. Release #${release.label}'s allowlist now has ${deviceIds.length} device(s).`));
+    });
 }

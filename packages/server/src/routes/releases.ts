@@ -7,6 +7,7 @@ import { createBundleDiff, isValidRange, sha256Hex, signBundle } from "@beacon/c
 import { decryptPrivateKey } from "../lib/masterKey.js";
 import { storage } from "../lib/storage.js";
 import { autoHealRollback, copyReleaseIntoChannel } from "../lib/releaseRecovery.js";
+import { addToAllowlist, getAllowlistedDeviceIds, removeFromAllowlist } from "../lib/rolloutRules.js";
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount patterns
 // ("/channels/*", "/releases/*") directly on the top-level app — see index.ts's comment for why
@@ -291,4 +292,40 @@ releaseRoutes.get("/releases/:releaseId/analytics", async (c) => {
       crashRate,
     },
   });
+});
+
+// ---------------------------------------------------------------------------
+// Canary/QA device allowlist — completes the `rollout_rules` table
+// (packages/db/src/schema.ts), which declared "allowlist" as a rule type from the start but had
+// no read or write path anywhere until now. Lets an operator ship a release to specific test
+// devices — by real device id, the same one `checkForUpdate()` sends — genuinely hidden from
+// everyone else, including at `rolloutPercentage: 0`, before opening it up via percentage at all.
+// See @beacon/core's `isReleaseAvailableToDevice` for exactly how this composes with percentage
+// rollout, and `packages/server/src/lib/rolloutRules.ts` for the storage layer.
+// ---------------------------------------------------------------------------
+
+releaseRoutes.get("/releases/:releaseId/allowlist", async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  const deviceIds = await getAllowlistedDeviceIds(owned.release.id);
+  return c.json({ deviceIds });
+});
+
+const AllowlistDevicesSchema = z.object({ deviceIds: z.array(z.string().min(1)).min(1) });
+
+releaseRoutes.post("/releases/:releaseId/allowlist", zValidator("json", AllowlistDevicesSchema), async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  const deviceIds = await addToAllowlist(owned.release.id, c.req.valid("json").deviceIds);
+  return c.json({ deviceIds }, 201);
+});
+
+releaseRoutes.delete("/releases/:releaseId/allowlist/:deviceId", async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  const deviceIds = await removeFromAllowlist(owned.release.id, c.req.param("deviceId"));
+  return c.json({ deviceIds });
 });

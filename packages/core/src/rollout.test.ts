@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignRollout } from "./rollout.js";
+import { assignRollout, isReleaseAvailableToDevice } from "./rollout.js";
 
 describe("assignRollout", () => {
   it("is deterministic for the same device+release", () => {
@@ -36,5 +36,34 @@ describe("assignRollout", () => {
     const ratio = included / devices.length;
     expect(ratio).toBeGreaterThan(0.25);
     expect(ratio).toBeLessThan(0.35);
+  });
+});
+
+describe("isReleaseAvailableToDevice", () => {
+  it("allowlisted devices see the release even at 0% rollout — true hidden canary", () => {
+    const available = isReleaseAvailableToDevice("qa-device-1", "release-canary", 0, ["qa-device-1", "qa-device-2"]);
+    expect(available).toBe(true);
+  });
+
+  it("non-allowlisted devices are unaffected by an allowlist that doesn't include them", () => {
+    // At 0%, a non-allowlisted device must still be excluded — the allowlist doesn't leak wider.
+    expect(isReleaseAvailableToDevice("random-device", "release-canary", 0, ["qa-device-1"])).toBe(false);
+  });
+
+  it("falls through to ordinary percentage bucketing when the allowlist is empty", () => {
+    for (let i = 0; i < 200; i++) {
+      const deviceId = `device-${i}`;
+      expect(isReleaseAvailableToDevice(deviceId, "release-x", 100, [])).toBe(
+        assignRollout(deviceId, "release-x", 100),
+      );
+      expect(isReleaseAvailableToDevice(deviceId, "release-x", 0, [])).toBe(
+        assignRollout(deviceId, "release-x", 0),
+      );
+    }
+  });
+
+  it("a device already included by percentage stays included regardless of the allowlist", () => {
+    // At 100%, everyone qualifies via assignRollout alone — allowlist membership is irrelevant.
+    expect(isReleaseAvailableToDevice("device-1", "release-x", 100, [])).toBe(true);
   });
 });

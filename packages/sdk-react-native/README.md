@@ -659,6 +659,58 @@ product tour calls out as a headline feature (see `docs/feature-comparison.md`'s
 "buckets") — Beacon's version needs no separate upload step at promotion time, since `promote`
 already reuses the exact bytes rather than asking for a second upload.
 
+## Automated test coverage for the server's release/rollback/promote logic
+
+`packages/server/src/routes/releases.test.ts` (new) — real integration tests, not mocks: drives
+the actual Hono `app` in-process via `app.request()` against the same local dev Postgres + local-fs
+storage the rest of the repo uses. Before this, `releases.ts` (create/promote/rollback) and
+`releaseRecovery.ts` (self-healing rollback) had **zero** automated coverage — everything above was
+verified only by hand, live, on a real emulator. That live pass proved things a test genuinely
+can't (a real signed bundle downloaded and applied by real native code on a real device) but isn't
+repeatable, isn't fast, and can't run in CI; this file is the safety net for the HTTP/DB layer's own
+correctness underneath that. 13 tests cover: diff-vs-no-diff release creation, promote across
+channels with byte-identical `bundleHash`/`signature`, promote-into-same-channel correctly
+rejected, both self-healing rollback cases (including confirming a device stuck on the bad release
+genuinely gets offered the recovery release via a real `check-for-update` call, and confirming
+`recoveryRelease: null` when there's nothing to recover to), and the canary allowlist below. Creates
+one fresh, uniquely-named org per run and deletes it (cascading through users/apps/channels/
+releases) in `afterAll` — verified live that a run leaves zero trace in the database afterward.
+
+Two small enabling changes made this possible: `packages/server/src/index.ts` now guards its real
+`serve()` call to only run when the file is executed directly (compares `import.meta.url` against
+`process.argv[1]`, not a `NODE_ENV` convention) so importing `app` for testing doesn't also try to
+bind a port and collide with a real running dev server; `packages/db/src/client.ts` exports a new
+`closeDb()` to close the shared connection pool, without which `vitest run` hangs after tests finish
+instead of exiting (an open `postgres` socket is a real Node event-loop handle).
+
+## Canary/QA device allowlist
+
+Completes a feature that was only ever half-built: `packages/db/src/schema.ts` declared a
+`rollout_rules` table with `"allowlist"`/`"custom_key"` rule types from the start, but nothing in
+the server ever read or wrote it — `check-for-update` only ever consulted the flat
+`releases.rolloutPercentage` column. `packages/server/src/lib/rolloutRules.ts` is the missing
+read/write layer for the `"allowlist"` case: `GET/POST /releases/:releaseId/allowlist`,
+`DELETE /releases/:releaseId/allowlist/:deviceId` (CLI: `beacon releases allowlist
+add/list/remove`; no dashboard UI yet — `api.releases.allowlist.*` is wired in `lib/api.ts` for
+when there is).
+
+The actual targeting logic lives in `@beacon/core`'s new `isReleaseAvailableToDevice`
+(`packages/core/src/rollout.ts`), layered on top of the existing `assignRollout` rather than
+replacing it: an allowlisted device always sees the release, *including* at `rolloutPercentage: 0`
+— a genuine hidden canary, not just an early slice of the same percentage bucket. A non-allowlisted
+device falls through to the exact same deterministic percentage bucketing as before. Wired into
+`deviceApi.ts`'s `check-for-update` loop per-candidate (not just for whatever release percentage
+rollout would have picked), specifically so a 0%-rollout canary release is still reachable by its
+intended testers. `"custom_key"` (targeting by an app-supplied attribute rather than raw device id)
+is deliberately left unimplemented — the schema has room for it, but no client-side attribute to
+key off of has been designed yet.
+
+Verified live end-to-end via the CLI against the real running server: added two device ids to a
+real release's allowlist, listed them back, removed one, confirmed the list updated — and covered
+by an integration test that a genuinely 0%-rollout release is offered to an allowlisted device via
+a real `check-for-update` call while a non-allowlisted device correctly sees `updateAvailable:
+false`, with removal correctly reverting to that same "hidden" behavior.
+
 ## Per-app team members
 
 `GET/POST /apps/:appId/members`, `DELETE /apps/:appId/members/:userId` — additive, per-app

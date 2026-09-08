@@ -220,6 +220,19 @@ export const api = {
     // app — no re-upload. See packages/server/src/routes/releases.ts's `promote` handler doc.
     promote: (releaseId: string, body: { targetChannelId: string; rolloutPercentage?: number }) =>
       request<{ release: Release }>(`/releases/${releaseId}/promote`, { method: "POST", json: body }),
+    // Canary/QA device targeting — an allowlisted device sees the release even at 0% rollout,
+    // hidden from everyone else. See @beacon/core's `isReleaseAvailableToDevice` and
+    // packages/server/src/lib/rolloutRules.ts. No dashboard UI wired to these yet (CLI: `beacon
+    // releases allowlist add/list/remove`) — these three methods are ready for when there is.
+    allowlist: {
+      list: (releaseId: string) => request<{ deviceIds: string[] }>(`/releases/${releaseId}/allowlist`),
+      add: (releaseId: string, deviceIds: string[]) =>
+        request<{ deviceIds: string[] }>(`/releases/${releaseId}/allowlist`, { method: "POST", json: { deviceIds } }),
+      remove: (releaseId: string, deviceId: string) =>
+        request<{ deviceIds: string[] }>(`/releases/${releaseId}/allowlist/${encodeURIComponent(deviceId)}`, {
+          method: "DELETE",
+        }),
+    },
     analytics: (releaseId: string) =>
       request<{
         releaseId: string;

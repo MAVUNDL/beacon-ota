@@ -11,6 +11,7 @@ staying open-source and self-hostable (nothing calls home).
 | Full bundle OTA updates | ✅ | ✅ | ✅ |
 | **Binary-diff patch updates** (smaller downloads) | ❌ | ✅ (~98% smaller) | ✅ (`@beacon/core` delta codec — see `packages/core/src/delta.ts`) |
 | Gradual rollout by percentage | ➖ (basic) | ✅ | ✅ deterministic device bucketing, monotonic ramp — `packages/core/src/rollout.ts` |
+| **Canary/QA device allowlist** (ship to specific devices, hidden from % rollout) | ❌ | ➖ (not shown in the walkthrough video) | ✅ `isReleaseAvailableToDevice` — an allowlisted device sees a release even at 0% rollout — `beacon releases allowlist add/list/remove`, verified live + via integration test |
 | Semver / native-version targeting | ✅ | ✅ | ✅ |
 | Manual rollback (stop serving a bad release) | ✅ | ✅ | ✅ |
 | **🚀 Self-healing rollback** (already-updated devices auto-recover, no manual redeploy) | ➖ (not typical of this class of tool) | ➖ (not shown — the walkthrough video punts "rollback protection" to an unreleased follow-up) | ✅ `autoHealRollback` re-ships the last known-good release's exact bytes the moment anything rolls back — verified live on a real device: broken mandatory release → dashboard "Rollback" click → device auto-recovers on its next check, zero manual redeploy — see `packages/server/src/lib/releaseRecovery.ts` |

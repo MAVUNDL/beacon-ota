@@ -175,6 +175,20 @@ by making the server log its effective storage base URL at boot from now on so a
 obvious immediately. Full narrative in `packages/sdk-react-native/README.md`'s "Self-healing
 rollback" and "Staging, then production" sections.
 
+A sixth pass asked "what's still worth adding before testing more" and answered it two ways: a
+real safety net, and a real feature completion. `packages/server/src/routes/releases.test.ts` is
+new — 13 integration tests driving the actual Hono app in-process against the real local Postgres,
+covering exactly the release/promote/rollback/self-heal logic the fifth pass above had only ever
+verified by hand on a live emulator (real, but not repeatable, not fast, and not CI-able). And
+`isReleaseAvailableToDevice` (`@beacon/core`) finally wires up the `rollout_rules` table's
+`"allowlist"` type, declared in the schema since early in this project but never actually read or
+written anywhere: a release can now be shipped to specific device ids — genuinely hidden from
+everyone else, even at 0% rollout — before opening it to any percentage-based rollout at all.
+`beacon releases allowlist add/list/remove`, verified live against the real server and covered by
+an integration test proving a 0%-rollout release really is invisible to a non-allowlisted device
+and really is offered to an allowlisted one. Full narrative in `packages/sdk-react-native/
+README.md`'s "Automated test coverage" and "Canary/QA device allowlist" sections.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via
@@ -183,10 +197,12 @@ rollback" and "Staging, then production" sections.
   but actually applying an update on a simulator/device needs a real Mac, unavailable in this
   environment. iOS's Brotli decompression pod is also still not wired up (Android's is, confirmed
   resolving and linking).
-- `packages/server` has unit tests for its DB-independent logic (password hashing, API keys) and
-  has now been exercised manually against a live Postgres end-to-end, but has no *automated*
-  integration test suite against a live database yet — a good next step is `testcontainers` or a
-  docker-compose-backed test suite that codifies what this session verified by hand.
+- `packages/server` has unit tests for its DB-independent logic (password hashing, API keys) plus
+  a real, docker-compose-backed integration suite for release/promote/rollback/self-heal/allowlist
+  (`packages/server/src/routes/releases.test.ts`, driving the actual app in-process against a live
+  Postgres). `auth.ts`, `apps.ts`, `orgs.ts`, and `qaSessions.ts`'s routes still have no equivalent
+  coverage — only manual testing (and, for auth/apps, the dashboard's real login/app-creation flow
+  exercised live) — a good next step is extending the same pattern to those.
 - The `beacon` CLI has no API-key management commands (`apps create`/`deploy`/`rollout`/etc. all
   exist; creating a device-facing API key currently requires the dashboard).
 - No hosted/managed offering — this is self-hosted only, by design.

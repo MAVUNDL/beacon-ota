@@ -3,8 +3,9 @@ import { zValidator } from "@hono/zod-validator";
 import { and, eq } from "drizzle-orm";
 import { db, devices, releases, deploymentEvents } from "@beacon/db";
 import { CheckForUpdateRequestSchema, ReportStatusRequestSchema } from "@beacon/shared";
-import { assignRollout, matchesRange, shouldAutoRollback } from "@beacon/core";
+import { isReleaseAvailableToDevice, matchesRange, shouldAutoRollback } from "@beacon/core";
 import { autoHealRollback } from "../lib/releaseRecovery.js";
+import { getAllowlistedDeviceIds } from "../lib/rolloutRules.js";
 
 /**
  * The two endpoints the RN SDK actually calls at runtime (packages/sdk-react-native). Auth is
@@ -59,7 +60,12 @@ deviceApiRoutes.post("/check-for-update", zValidator("json", CheckForUpdateReque
     if (release.label <= body.currentLabel) break; // releases are ordered desc by label; nothing older can help
     if (release.status !== "active") continue;
     if (!matchesRange(body.currentVersion, release.targetAppVersion)) continue;
-    if (!assignRollout(body.deviceId, release.id, release.rolloutPercentage)) continue;
+    // Checked per-candidate, not just for `chosen` after the fact: an allowlisted device must see
+    // a genuinely hidden (rolloutPercentage: 0) canary release, which `assignRollout` alone would
+    // always reject regardless of allowlist membership — see @beacon/core's
+    // `isReleaseAvailableToDevice` doc comment.
+    const allowlistedDeviceIds = await getAllowlistedDeviceIds(release.id);
+    if (!isReleaseAvailableToDevice(body.deviceId, release.id, release.rolloutPercentage, allowlistedDeviceIds)) continue;
     chosen = release;
     break;
   }

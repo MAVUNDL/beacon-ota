@@ -251,6 +251,75 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(rollback.status).toBe(200);
     expect(rollback.body.recoveryRelease).toBeNull();
   });
+
+  it("canary allowlist: an allowlisted device sees a release hidden from everyone else (0% rollout)", async () => {
+    const canary = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("canary-build"),
+    });
+    expect(canary.status).toBe(201);
+    expect(canary.body.release.rolloutPercentage).toBe(10); // deploy's own default, not 0 — set explicitly below
+
+    // Force it to a genuinely hidden 0% — allowlist is the only way in from here.
+    await jsonRequest(`/api/v1/releases/${canary.body.release.id}`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ rolloutPercentage: 0 }),
+    });
+
+    const add = await jsonRequest(`/api/v1/releases/${canary.body.release.id}/allowlist`, {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({ deviceIds: ["qa-device-1", "qa-device-2"] }),
+    });
+    expect(add.status).toBe(201);
+    expect(add.body.deviceIds.sort()).toEqual(["qa-device-1", "qa-device-2"]);
+
+    const apiKey = await deviceApiKeyFor(ctx);
+    const baseCheck = {
+      appId: ctx.appId,
+      channel: "production",
+      currentVersion: "1.0",
+      currentLabel: canary.body.release.label - 1,
+      platform: "android" as const,
+    };
+
+    const qaCheck = await app.request("/api/v1/check-for-update", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-beacon-key": apiKey },
+      body: JSON.stringify({ ...baseCheck, deviceId: "qa-device-1" }),
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const qaBody: any = await qaCheck.json();
+    expect(qaBody.updateAvailable).toBe(true);
+    expect(qaBody.release.label).toBe(canary.body.release.label);
+
+    const randomCheck = await app.request("/api/v1/check-for-update", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-beacon-key": apiKey },
+      body: JSON.stringify({ ...baseCheck, deviceId: "some-random-non-qa-device" }),
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const randomBody: any = await randomCheck.json();
+    expect(randomBody.updateAvailable).toBe(false); // 0% rollout, not allowlisted — correctly hidden
+
+    const remove = await jsonRequest(`/api/v1/releases/${canary.body.release.id}/allowlist/qa-device-1`, {
+      method: "DELETE",
+      token: ctx.token,
+    });
+    expect(remove.status).toBe(200);
+    expect(remove.body.deviceIds).toEqual(["qa-device-2"]);
+
+    const afterRemoval = await app.request("/api/v1/check-for-update", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-beacon-key": apiKey },
+      body: JSON.stringify({ ...baseCheck, deviceId: "qa-device-1" }),
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const afterRemovalBody: any = await afterRemoval.json();
+    expect(afterRemovalBody.updateAvailable).toBe(false); // removed — back to ordinary 0% rollout
+  });
 });
 
 /** Device-facing routes are authenticated by API key, not the dashboard session — mints a real
