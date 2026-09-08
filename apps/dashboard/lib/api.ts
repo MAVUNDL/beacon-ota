@@ -153,6 +153,18 @@ export const api = {
       request<{ app: App }>("/apps", { method: "POST", json: body }),
     get: (appId: string) => request<{ app: App }>(`/apps/${appId}`),
     remove: (appId: string) => request<{ deleted: true }>(`/apps/${appId}`, { method: "DELETE" }),
+    // Per-app crash-aware auto-rollback overrides + webhook. Null fields mean "use the default"/
+    // "no webhook configured". No dashboard UI wired to this yet (CLI: `beacon apps auto-rollback
+    // get/set`) — ready for when there is.
+    updateAutoRollbackConfig: (
+      appId: string,
+      body: {
+        minSampleSize?: number | null;
+        crashRateThreshold?: number | null;
+        observationWindowMs?: number | null;
+        webhookUrl?: string | null;
+      },
+    ) => request<{ app: App }>(`/apps/${appId}/auto-rollback-config`, { method: "PATCH", json: body }),
 
     channels: {
       list: (appId: string) => request<{ channels: Channel[] }>(`/apps/${appId}/channels`),
@@ -220,6 +232,13 @@ export const api = {
     // app — no re-upload. See packages/server/src/routes/releases.ts's `promote` handler doc.
     promote: (releaseId: string, body: { targetChannelId: string; rolloutPercentage?: number }) =>
       request<{ release: Release }>(`/releases/${releaseId}/promote`, { method: "POST", json: body }),
+    // Scheduled rollout ramp — climbs rolloutPercentage to a target over a duration automatically
+    // (see @beacon/core's rolloutRamp.ts). No dashboard UI wired to these yet (CLI: `beacon
+    // releases ramp start/cancel`) — ready for when there is.
+    startRamp: (releaseId: string, body: { targetPercentage: number; durationMs: number }) =>
+      request<{ release: Release }>(`/releases/${releaseId}/ramp`, { method: "POST", json: body }),
+    cancelRamp: (releaseId: string) =>
+      request<{ release: Release }>(`/releases/${releaseId}/ramp`, { method: "DELETE" }),
     // Canary/QA device targeting — an allowlisted device sees the release even at 0% rollout,
     // hidden from everyone else. See @beacon/core's `isReleaseAvailableToDevice` and
     // packages/server/src/lib/rolloutRules.ts. No dashboard UI wired to these yet (CLI: `beacon

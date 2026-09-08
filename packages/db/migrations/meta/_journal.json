@@ -15,6 +15,13 @@
       "when": 1788881919592,
       "tag": "0001_small_adam_warlock",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1788889064941,
+      "tag": "0002_greedy_odin",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,7 @@
 import { relations } from "drizzle-orm";
 import {
   boolean,
+  doublePrecision,
   integer,
   jsonb,
   pgEnum,
@@ -88,6 +89,17 @@ export const apps = pgTable(
     bundleId: text("bundle_id").notNull(),
     signingPublicKey: text("signing_public_key"),
     signingPrivateKeyEncrypted: text("signing_private_key_encrypted"),
+    // Per-app overrides for @beacon/core's shouldAutoRollback — null means "use
+    // AUTO_ROLLBACK_DEFAULTS" (packages/shared/src/types.ts). Previously a single hardcoded
+    // global with no way to tune it per app; a low-traffic app may never reach the default
+    // minSampleSize of 10 within a reasonable window, and a high-stakes app may want a stricter
+    // crashRateThreshold than the default 5%.
+    autoRollbackMinSampleSize: integer("auto_rollback_min_sample_size"),
+    autoRollbackCrashRateThreshold: doublePrecision("auto_rollback_crash_rate_threshold"),
+    autoRollbackObservationWindowMs: integer("auto_rollback_observation_window_ms"),
+    // Fired (best-effort — see packages/server/src/lib/webhooks.ts) on rollback_manual and
+    // rollback_auto deployment events. Null means "no webhook configured", not an error.
+    webhookUrl: text("webhook_url"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [uniqueIndex("apps_org_slug_unique_idx").on(table.orgId, table.slug)],
@@ -156,6 +168,16 @@ export const releases = pgTable(
     // release, rather than by uploading a fresh bundle — lets the dashboard/CLI show "promoted
     // from #N (staging)" instead of implying a brand-new upload.
     promotedFromReleaseId: uuid("promoted_from_release_id"),
+    // Scheduled rollout ramp (packages/core/src/rolloutRamp.ts) — null fields mean "no ramp
+    // active". Linear interpolation from rampFromPercentage to rampToPercentage over
+    // rampDurationMs, starting at rampStartedAt; a background tick (packages/server/src/lib/
+    // rolloutRampScheduler.ts) recomputes and persists rolloutPercentage as time passes, and
+    // clears these four fields once the ramp completes (rolloutPercentage then just sits at
+    // rampToPercentage like any manually-set rollout).
+    rampFromPercentage: integer("ramp_from_percentage"),
+    rampToPercentage: integer("ramp_to_percentage"),
+    rampDurationMs: integer("ramp_duration_ms"),
+    rampStartedAt: timestamp("ramp_started_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     promotedAt: timestamp("promoted_at", { withTimezone: true }),
   },

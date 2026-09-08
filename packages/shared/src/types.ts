@@ -88,6 +88,13 @@ export const AppSchema = z.object({
   platform: PlatformEnum,
   bundleId: z.string().min(1),
   signingPublicKey: z.string().nullable(),
+  // Per-app overrides for shouldAutoRollback (@beacon/core) — null means "use
+  // AUTO_ROLLBACK_DEFAULTS" below, not "disabled".
+  autoRollbackMinSampleSize: z.number().int().positive().nullable(),
+  autoRollbackCrashRateThreshold: z.number().min(0).max(1).nullable(),
+  autoRollbackObservationWindowMs: z.number().int().positive().nullable(),
+  // Fired (best-effort) on rollback_manual/rollback_auto — null means "no webhook configured".
+  webhookUrl: z.string().url().nullable(),
   createdAt: z.coerce.date(),
 });
 export type App = z.infer<typeof AppSchema>;
@@ -118,6 +125,11 @@ export const ReleaseSchema = z.object({
   description: z.string().nullable(),
   createdByUserId: z.string().uuid().nullable(),
   promotedFromReleaseId: z.string().uuid().nullable(),
+  // Scheduled rollout ramp (@beacon/core's rolloutRamp.ts) — all four null means no ramp active.
+  rampFromPercentage: z.number().int().min(0).max(100).nullable(),
+  rampToPercentage: z.number().int().min(0).max(100).nullable(),
+  rampDurationMs: z.number().int().positive().nullable(),
+  rampStartedAt: z.coerce.date().nullable(),
   createdAt: z.coerce.date(),
   promotedAt: z.coerce.date().nullable(),
 });

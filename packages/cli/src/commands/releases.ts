@@ -120,14 +120,15 @@ export function registerReleasesCommands(program: Command): void {
   // -----------------------------------------------------------------------------------------
   const allowlist = releases.command("allowlist").description("Manage a release's canary/QA device allowlist");
 
-  interface AllowlistOpts {
+  interface ReleaseSelectorOpts {
     app?: string;
     channel?: string;
     release: string;
     apiUrl?: string;
   }
+  type AllowlistOpts = ReleaseSelectorOpts;
 
-  async function resolveReleaseByLabel(opts: AllowlistOpts) {
+  async function resolveReleaseByLabel(opts: ReleaseSelectorOpts) {
     const { client, resolved } = buildClient({ apiUrl: opts.apiUrl, app: opts.app, channel: opts.channel });
     const app = await resolveApp(client, resolved.appSlug);
     const channel = await resolveChannel(client, app.id, resolved.defaultChannel);
@@ -188,5 +189,56 @@ export function registerReleasesCommands(program: Command): void {
         `/releases/${release.id}/allowlist/${encodeURIComponent(opts.deviceId)}`,
       );
       console.log(pc.green(`✔ Removed. Release #${release.label}'s allowlist now has ${deviceIds.length} device(s).`));
+    });
+
+  // -----------------------------------------------------------------------------------------
+  // Scheduled rollout ramp — climb rolloutPercentage to a target over a fixed duration
+  // automatically, instead of coming back to bump it by hand. See @beacon/core's rolloutRamp.ts.
+  // -----------------------------------------------------------------------------------------
+  const ramp = releases.command("ramp").description("Manage a release's scheduled rollout ramp");
+
+  ramp
+    .command("start")
+    .description("Start a rollout ramp toward a target percentage over a duration (POST /releases/:id/ramp)")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .requiredOption("--to <percentage>", "Target rollout percentage (0-100)")
+    .requiredOption("--duration-minutes <n>", "How long the ramp should take to reach the target")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: ReleaseSelectorOpts & { to: string; durationMinutes: string }) => {
+      const target = Number(opts.to);
+      const durationMs = Number(opts.durationMinutes) * 60_000;
+      if (!Number.isFinite(target) || target < 0 || target > 100) {
+        fail(`--to must be a number between 0 and 100 (got "${opts.to}")`);
+      }
+      if (!Number.isFinite(durationMs) || durationMs <= 0) {
+        fail(`--duration-minutes must be a positive number (got "${opts.durationMinutes}")`);
+      }
+
+      const { client, release } = await resolveReleaseByLabel(opts);
+      const { release: updated } = await client.post<{ release: Release }>(`/releases/${release.id}/ramp`, {
+        targetPercentage: target,
+        durationMs,
+      });
+      console.log(
+        pc.green(
+          `✔ Release #${updated.label} ramping ${updated.rampFromPercentage}% → ${updated.rampToPercentage}% ` +
+            `over ${opts.durationMinutes} minute(s)`,
+        ),
+      );
+    });
+
+  ramp
+    .command("cancel")
+    .description("Cancel a release's active rollout ramp (DELETE /releases/:id/ramp) — leaves rolloutPercentage as-is")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: ReleaseSelectorOpts) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      const { release: updated } = await client.delete<{ release: Release }>(`/releases/${release.id}/ramp`);
+      console.log(pc.green(`✔ Ramp cancelled. Release #${updated.label} stays at ${updated.rolloutPercentage}%.`));
     });
 }

@@ -12,6 +12,7 @@ import { releaseRoutes } from "./routes/releases.js";
 import { deviceApiRoutes } from "./routes/deviceApi.js";
 import { orgsRoutes } from "./routes/orgs.js";
 import { qaSessionRoutes } from "./routes/qaSessions.js";
+import { startRolloutRampScheduler } from "./lib/rolloutRampScheduler.js";
 
 const app = new Hono();
 
@@ -96,6 +97,9 @@ if (isMainModule) {
       `  BEACON_LOCAL_PUBLIC_BASE_URL = ${process.env.BEACON_LOCAL_PUBLIC_BASE_URL ?? "(unset — defaults to this server's own localhost URL)"}`,
     );
   });
+  // Only in the real server process — see rolloutRampScheduler.ts's doc comment for why an
+  // imported `app` (releases.test.ts) must never also start a real background interval.
+  startRolloutRampScheduler();
 }
 
 export { app };

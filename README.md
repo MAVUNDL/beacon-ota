@@ -187,7 +187,24 @@ everyone else, even at 0% rollout — before opening it to any percentage-based 
 `beacon releases allowlist add/list/remove`, verified live against the real server and covered by
 an integration test proving a 0%-rollout release really is invisible to a non-allowlisted device
 and really is offered to an allowlisted one. Full narrative in `packages/sdk-react-native/
-README.md`'s "Automated test coverage" and "Canary/QA device allowlist" sections.
+README.md`'s "Automated test coverage" and "Canary/QA device allowlist" sections. A same-day
+follow-up gave the allowlist a dashboard UI too (a "Canary allowlist" dialog on the release detail
+page), verified live in a real browser: add-by-device-id, a count badge on the trigger button,
+per-row remove, all confirmed against the real running server.
+
+A seventh pass closed three more gaps in one go: a per-app crash-rate threshold (previously a
+single hardcoded global despite `shouldAutoRollback` already accepting overrides — nothing ever
+passed them), webhook notifications (previously nothing in this codebase notified anyone of
+anything, on rollback or otherwise), and a scheduled rollout ramp (climb `rolloutPercentage` to a
+target over a set duration automatically — no comparable tool researched for this project does
+this; every one treats rollout as a number an operator edits by hand). The ramp was verified the
+most rigorously: deployed a real release at 10% on the real running server, started a real
+1-minute ramp to 100%, and watched a real background `setInterval` scheduler carry it through real
+intermediate values (34%, then 79%) over real wall-clock time before landing exactly on 100% with
+its scheduling fields cleared — no test-injected clock anywhere in that particular proof. The
+webhook was verified against a real local HTTP server asserting the exact JSON payload for both a
+manual and a crash-triggered rollback. Full narrative in `packages/sdk-react-native/README.md`'s
+"Configurable crash-rate threshold, webhook notifications, and scheduled rollout ramp" section.
 
 ## Honest limitations
 

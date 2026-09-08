@@ -17,10 +17,14 @@
  * (cascading through users/apps/channels/releases) in `afterAll`, so re-running this file never
  * collides with itself or with real demo data sitting in the same database.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import http from "node:http";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { closeDb, db, organizations } from "@beacon/db";
 import { app } from "../index.js";
+import { runRolloutRampTick } from "../lib/rolloutRampScheduler.js";
+
+const HOUR_MS = 60 * 60 * 1000;
 
 interface AuthedContext {
   token: string;
@@ -319,6 +323,162 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const afterRemovalBody: any = await afterRemoval.json();
     expect(afterRemovalBody.updateAvailable).toBe(false); // removed — back to ordinary 0% rollout
+  });
+
+  it("scheduled rollout ramp: climbs linearly over time and completes exactly at the target", async () => {
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("ramp-target"),
+    });
+    const releaseId = created.body.release.id;
+
+    const start = await jsonRequest(`/api/v1/releases/${releaseId}/ramp`, {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({ targetPercentage: 100, durationMs: HOUR_MS * 2 }),
+    });
+    expect(start.status).toBe(200);
+    expect(start.body.release.rampFromPercentage).toBe(created.body.release.rolloutPercentage);
+    expect(start.body.release.rampToPercentage).toBe(100);
+
+    const startedAt = new Date(start.body.release.rampStartedAt);
+
+    // Halfway through — a tick "now" one hour in should land roughly halfway to 100%.
+    await runRolloutRampTick(new Date(startedAt.getTime() + HOUR_MS));
+    const halfway = await jsonRequest(`/api/v1/releases/${releaseId}`, { token: ctx.token });
+    expect(halfway.body.release.rolloutPercentage).toBeGreaterThan(created.body.release.rolloutPercentage);
+    expect(halfway.body.release.rolloutPercentage).toBeLessThan(100);
+    expect(halfway.body.release.rampStartedAt).toBeTruthy(); // still ramping — not complete yet
+
+    // Past the full duration — should land exactly on the target and clear the ramp fields.
+    await runRolloutRampTick(new Date(startedAt.getTime() + HOUR_MS * 3));
+    const done = await jsonRequest(`/api/v1/releases/${releaseId}`, { token: ctx.token });
+    expect(done.body.release.rolloutPercentage).toBe(100);
+    expect(done.body.release.rampStartedAt).toBeNull();
+    expect(done.body.release.rampFromPercentage).toBeNull();
+  });
+
+  it("cancelling a ramp stops it without reverting the percentage it already reached", async () => {
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("ramp-cancel"),
+    });
+    const releaseId = created.body.release.id;
+
+    const start = await jsonRequest(`/api/v1/releases/${releaseId}/ramp`, {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({ targetPercentage: 100, durationMs: HOUR_MS }),
+    });
+    const startedAt = new Date(start.body.release.rampStartedAt);
+    await runRolloutRampTick(new Date(startedAt.getTime() + HOUR_MS / 2));
+
+    const midway = await jsonRequest(`/api/v1/releases/${releaseId}`, { token: ctx.token });
+    const percentageAtCancel = midway.body.release.rolloutPercentage;
+    expect(percentageAtCancel).toBeGreaterThan(0);
+    expect(percentageAtCancel).toBeLessThan(100);
+
+    const cancel = await jsonRequest(`/api/v1/releases/${releaseId}/ramp`, { method: "DELETE", token: ctx.token });
+    expect(cancel.status).toBe(200);
+    expect(cancel.body.release.rampStartedAt).toBeNull();
+    expect(cancel.body.release.rolloutPercentage).toBe(percentageAtCancel); // stayed put, didn't revert
+
+    // A tick after cancellation must be a no-op for this release — nothing left to ramp.
+    await runRolloutRampTick(new Date(startedAt.getTime() + HOUR_MS * 10));
+    const afterTick = await jsonRequest(`/api/v1/releases/${releaseId}`, { token: ctx.token });
+    expect(afterTick.body.release.rolloutPercentage).toBe(percentageAtCancel);
+  });
+
+  it("per-app auto-rollback config overrides the global default", async () => {
+    const patch = await jsonRequest(`/api/v1/apps/${ctx.appId}/auto-rollback-config`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ minSampleSize: 2, crashRateThreshold: 0.5 }),
+    });
+    expect(patch.status).toBe(200);
+    expect(patch.body.app.autoRollbackMinSampleSize).toBe(2);
+    expect(patch.body.app.autoRollbackCrashRateThreshold).toBe(0.5);
+    // Never leak the encrypted signing key through this endpoint either — same discipline as
+    // every other apps.ts response.
+    expect(patch.body.app.signingPrivateKeyEncrypted).toBeUndefined();
+
+    const get = await jsonRequest(`/api/v1/apps/${ctx.appId}`, { token: ctx.token });
+    expect(get.body.app.autoRollbackMinSampleSize).toBe(2);
+    expect(get.body.app.autoRollbackCrashRateThreshold).toBe(0.5);
+  });
+
+  it("webhook fires with the right payload on both manual and crash-triggered rollback", async () => {
+    const received: unknown[] = [];
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        received.push(JSON.parse(body));
+        res.writeHead(200).end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("expected a bound TCP address");
+    const webhookUrl = `http://127.0.0.1:${address.port}/`;
+
+    try {
+      await jsonRequest(`/api/v1/apps/${ctx.appId}/auto-rollback-config`, {
+        method: "PATCH",
+        token: ctx.token,
+        body: JSON.stringify({ webhookUrl, minSampleSize: 2, crashRateThreshold: 0.5 }),
+      });
+
+      // Manual rollback.
+      const manualRelease = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+        method: "POST",
+        token: ctx.token,
+        body: releaseBundle("webhook-manual"),
+      });
+      await jsonRequest(`/api/v1/releases/${manualRelease.body.release.id}/rollback`, {
+        method: "POST",
+        token: ctx.token,
+      });
+
+      await vi.waitFor(() => expect(received).toHaveLength(1));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const manualPayload = received[0] as any;
+      expect(manualPayload.event).toBe("rollback_manual");
+      expect(manualPayload.release.id).toBe(manualRelease.body.release.id);
+      expect(manualPayload.app.id).toBe(ctx.appId);
+
+      // Crash-triggered rollback: two crash_detected reports against a fresh release should trip
+      // the just-configured minSampleSize: 2 / crashRateThreshold: 0.5.
+      const crashRelease = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+        method: "POST",
+        token: ctx.token,
+        body: releaseBundle("webhook-auto"),
+      });
+      const apiKey = await deviceApiKeyFor(ctx);
+      for (let i = 0; i < 2; i++) {
+        await app.request("/api/v1/report-status", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-beacon-key": apiKey },
+          body: JSON.stringify({
+            appId: ctx.appId,
+            deviceId: `crash-device-${i}`,
+            releaseId: crashRelease.body.release.id,
+            event: "crash_detected",
+          }),
+        });
+      }
+
+      await vi.waitFor(() => expect(received).toHaveLength(2));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const autoPayload = received[1] as any;
+      expect(autoPayload.event).toBe("rollback_auto");
+      expect(autoPayload.release.id).toBe(crashRelease.body.release.id);
+      expect(autoPayload.reason.crashCount).toBe(2);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 

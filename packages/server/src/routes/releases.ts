@@ -8,6 +8,7 @@ import { decryptPrivateKey } from "../lib/masterKey.js";
 import { storage } from "../lib/storage.js";
 import { autoHealRollback, copyReleaseIntoChannel } from "../lib/releaseRecovery.js";
 import { addToAllowlist, getAllowlistedDeviceIds, removeFromAllowlist } from "../lib/rolloutRules.js";
+import { notifyRollback } from "../lib/webhooks.js";
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount patterns
 // ("/channels/*", "/releases/*") directly on the top-level app — see index.ts's comment for why
@@ -252,6 +253,14 @@ releaseRoutes.post("/releases/:releaseId/rollback", async (c) => {
   // rollback itself above already succeeded, so this never turns success into a failure response.
   const recoveryRelease = await autoHealRollback(owned.app.id, owned.channel.id, owned.release, c.get("session").userId);
 
+  await notifyRollback(owned.app.webhookUrl, {
+    event: "rollback_manual",
+    app: { id: owned.app.id, slug: owned.app.slug, name: owned.app.name },
+    release: { id: owned.release.id, label: owned.release.label, channelId: owned.channel.id },
+    recoveryRelease: recoveryRelease ? { id: recoveryRelease.id, label: recoveryRelease.label } : null,
+    occurredAt: new Date().toISOString(),
+  });
+
   return c.json({ release: updated, recoveryRelease });
 });
 
@@ -292,6 +301,53 @@ releaseRoutes.get("/releases/:releaseId/analytics", async (c) => {
       crashRate,
     },
   });
+});
+
+// ---------------------------------------------------------------------------
+// Scheduled rollout ramp — climb rolloutPercentage from its current value to a target over a
+// fixed duration automatically, instead of an operator manually coming back to bump it at
+// 10% -> 50% -> 100%. See @beacon/core's rolloutRamp.ts for the pure math and
+// packages/server/src/lib/rolloutRampScheduler.ts for the background tick that actually applies it.
+// ---------------------------------------------------------------------------
+
+const StartRampSchema = z.object({
+  targetPercentage: z.number().int().min(0).max(100),
+  durationMs: z.number().int().positive(),
+});
+
+releaseRoutes.post("/releases/:releaseId/ramp", zValidator("json", StartRampSchema), async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  const { targetPercentage, durationMs } = c.req.valid("json");
+  const [updated] = await db
+    .update(releases)
+    .set({
+      rampFromPercentage: owned.release.rolloutPercentage,
+      rampToPercentage: targetPercentage,
+      rampDurationMs: durationMs,
+      rampStartedAt: new Date(),
+    })
+    .where(eq(releases.id, owned.release.id))
+    .returning();
+
+  return c.json({ release: updated });
+});
+
+releaseRoutes.delete("/releases/:releaseId/ramp", async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  // Cancels the ramp in place — rolloutPercentage stays at whatever it last ticked to, it just
+  // stops climbing further. Not a revert to rampFromPercentage; an operator who wants a specific
+  // value after cancelling can still PATCH rolloutPercentage directly.
+  const [updated] = await db
+    .update(releases)
+    .set({ rampFromPercentage: null, rampToPercentage: null, rampDurationMs: null, rampStartedAt: null })
+    .where(eq(releases.id, owned.release.id))
+    .returning();
+
+  return c.json({ release: updated });
 });
 
 // ---------------------------------------------------------------------------

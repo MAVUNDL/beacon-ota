@@ -6,6 +6,7 @@ import { CheckForUpdateRequestSchema, ReportStatusRequestSchema } from "@beacon/
 import { isReleaseAvailableToDevice, matchesRange, shouldAutoRollback } from "@beacon/core";
 import { autoHealRollback } from "../lib/releaseRecovery.js";
 import { getAllowlistedDeviceIds } from "../lib/rolloutRules.js";
+import { notifyRollback } from "../lib/webhooks.js";
 
 /**
  * The two endpoints the RN SDK actually calls at runtime (packages/sdk-react-native). Auth is
@@ -134,7 +135,15 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
         where: (t, { eq: eqFn }) => eqFn(t.releaseId, body.releaseId),
         columns: { eventType: true, createdAt: true },
       });
-      const verdict = shouldAutoRollback(recentEvents);
+      // Per-app overrides (packages/server/src/routes/apps.ts's PATCH /:appId/auto-rollback-config)
+      // — null fields here mean "use AUTO_ROLLBACK_DEFAULTS", not "disabled". Previously this call
+      // passed no options at all, so every app was permanently stuck on the single global default
+      // regardless of what shouldAutoRollback's own signature already supported.
+      const verdict = shouldAutoRollback(recentEvents, {
+        minSampleSize: app.autoRollbackMinSampleSize ?? undefined,
+        crashRateThreshold: app.autoRollbackCrashRateThreshold ?? undefined,
+        observationWindowMs: app.autoRollbackObservationWindowMs ?? undefined,
+      });
       if (verdict.shouldRollback) {
         // `eq(releases.status, "active")` in the WHERE (not just the SET) doubles as an
         // optimistic-concurrency guard: two crash reports evaluating true at nearly the same
@@ -157,7 +166,15 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
           // crash-triggered rollback benefits from it exactly as much as an operator-triggered
           // one. No session/user here (this endpoint is API-key-authenticated, device-facing, not
           // a logged-in dashboard user), hence `createdByUserId: null`.
-          await autoHealRollback(app.id, release.channelId, rolledBackRows[0], null);
+          const recoveryRelease = await autoHealRollback(app.id, release.channelId, rolledBackRows[0], null);
+          await notifyRollback(app.webhookUrl, {
+            event: "rollback_auto",
+            app: { id: app.id, slug: app.slug, name: app.name },
+            release: { id: release.id, label: release.label, channelId: release.channelId },
+            reason: { crashRate: verdict.crashRate, sampleSize: verdict.sampleSize, crashCount: verdict.crashCount },
+            recoveryRelease: recoveryRelease ? { id: recoveryRelease.id, label: recoveryRelease.label } : null,
+            occurredAt: new Date().toISOString(),
+          });
         }
       }
     }

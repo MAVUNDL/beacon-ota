@@ -683,6 +683,53 @@ bind a port and collide with a real running dev server; `packages/db/src/client.
 `closeDb()` to close the shared connection pool, without which `vitest run` hangs after tests finish
 instead of exiting (an open `postgres` socket is a real Node event-loop handle).
 
+## Configurable crash-rate threshold, webhook notifications, and scheduled rollout ramp
+
+Three more gaps closed in the same pass, all server-side (`packages/db/src/schema.ts` gained
+`apps.autoRollback{MinSampleSize,CrashRateThreshold,ObservationWindowMs}`, `apps.webhookUrl`, and
+`releases.ramp{FromPercentage,ToPercentage,DurationMs,StartedAt}` — one migration,
+`0002_greedy_odin.sql`):
+
+- **Per-app crash-rate threshold.** `AUTO_ROLLBACK_DEFAULTS` (`packages/shared/src/types.ts`) was
+  a single hardcoded global — `shouldAutoRollback` already accepted per-call overrides, but the
+  only production call site (`deviceApi.ts`'s `crash_detected` handler) never passed any. `PATCH
+  /apps/:appId/auto-rollback-config` (CLI: `beacon apps auto-rollback get/set`) now lets each app
+  set its own `minSampleSize`/`crashRateThreshold`/`observationWindowMs`, actually wired into that
+  same call site. Verified by an integration test that a fresh app-level override
+  (`minSampleSize: 2, crashRateThreshold: 0.5`) genuinely changes when auto-rollback fires — 2
+  `crash_detected` reports against a release that would never trip the global default's
+  `minSampleSize: 10` correctly triggered rollback under the override.
+- **Webhook notifications.** Nothing in this codebase previously notified anyone of anything —
+  no webhook, no email, no Slack message existed for any event. `packages/server/src/lib/
+  webhooks.ts`'s `notifyRollback` now fires a best-effort JSON POST to `apps.webhookUrl` (set via
+  the same `auto-rollback-config` endpoint) on both `rollback_manual` and `rollback_auto` —
+  deliberately swallows its own errors and time-boxes itself to 5s so a misconfigured or
+  unreachable endpoint can never affect whether the rollback (or its self-healing) actually
+  completes. Verified with a real local HTTP server in the integration test suite: asserted the
+  exact JSON payload received for both a manual dashboard-triggered rollback and a real
+  crash-triggered automatic one.
+- **Scheduled rollout ramp.** No comparable OTA tool in this project's research (Stallion's
+  walkthrough included) auto-ramps a rollout percentage over time — every one treats it as a
+  single number an operator edits by hand. `@beacon/core`'s `rolloutRamp.ts` (`computeRampedPercentage`,
+  `isRampComplete`) is the pure linear-interpolation math (supports ramping down as well as up);
+  `packages/server/src/lib/rolloutRampScheduler.ts` is a real background `setInterval` (started
+  from `index.ts`, guarded by the same `isMainModule` check that guards `serve()`, so importing
+  `app` for tests never also starts a real interval) that recomputes and persists every active
+  ramp's `rolloutPercentage` every 30s, clearing the ramp fields once complete.
+  `POST/DELETE /releases/:releaseId/ramp` (CLI: `beacon releases ramp start/cancel`). **Verified
+  live against the real running server, real wall-clock time, not an injected test clock**:
+  deployed a fresh release at 10%, started a 1-minute ramp to 100%, and watched
+  `rolloutPercentage` climb through real intermediate values (10% → 34% → 79%) via repeated real
+  `GET` calls as the real background scheduler ticked, landing at exactly 100% with all four ramp
+  fields cleared once the duration fully elapsed — no manual intervention anywhere in the loop.
+  Also covered by integration tests using `runRolloutRampTick()` directly with an explicit `now`
+  (exported separately from the interval wrapper specifically so tests don't have to wait on a
+  real 30-second tick), including cancelling a ramp mid-flight and confirming the percentage stays
+  wherever it had already reached rather than reverting.
+
+No dashboard UI for any of these three yet — `api.apps.updateAutoRollbackConfig` /
+`api.releases.{startRamp,cancelRamp}` are wired in `lib/api.ts` for when there is.
+
 ## Canary/QA device allowlist
 
 Completes a feature that was only ever half-built: `packages/db/src/schema.ts` declared a

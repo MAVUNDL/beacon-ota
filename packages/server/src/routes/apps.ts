@@ -92,6 +92,41 @@ appsRoutes.delete("/:appId", async (c) => {
 });
 
 // ---------------------------------------------------------------------------
+// Per-app auto-rollback config + webhook — both were previously either a single hardcoded global
+// (crash-rate threshold: AUTO_ROLLBACK_DEFAULTS in packages/shared/src/types.ts, never overridden
+// anywhere) or nonexistent (no notification of any kind fired on rollback). Null fields here mean
+// "use the default"/"no webhook configured", not zero/disabled — see deviceApi.ts's crash_detected
+// handler and releaseRecovery.ts's rollback callers for how these are actually consumed.
+// ---------------------------------------------------------------------------
+
+const AutoRollbackConfigSchema = z.object({
+  minSampleSize: z.number().int().positive().nullable().optional(),
+  crashRateThreshold: z.number().min(0).max(1).nullable().optional(),
+  observationWindowMs: z.number().int().positive().nullable().optional(),
+  webhookUrl: z.string().url().nullable().optional(),
+});
+
+appsRoutes.patch("/:appId/auto-rollback-config", zValidator("json", AutoRollbackConfigSchema), async (c) => {
+  const orgId = c.get("orgId");
+  const body = c.req.valid("json");
+
+  const [updated] = await db
+    .update(apps)
+    .set({
+      ...(body.minSampleSize !== undefined ? { autoRollbackMinSampleSize: body.minSampleSize } : {}),
+      ...(body.crashRateThreshold !== undefined ? { autoRollbackCrashRateThreshold: body.crashRateThreshold } : {}),
+      ...(body.observationWindowMs !== undefined ? { autoRollbackObservationWindowMs: body.observationWindowMs } : {}),
+      ...(body.webhookUrl !== undefined ? { webhookUrl: body.webhookUrl } : {}),
+    })
+    .where(and(eq(apps.id, c.req.param("appId")), eq(apps.orgId, orgId)))
+    .returning();
+
+  if (!updated) return c.json({ error: "Not found" }, 404);
+  const { signingPrivateKeyEncrypted: _omit, ...safeApp } = updated;
+  return c.json({ app: safeApp });
+});
+
+// ---------------------------------------------------------------------------
 // Channels
 // ---------------------------------------------------------------------------
 

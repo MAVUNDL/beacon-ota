@@ -139,4 +139,72 @@ export function registerAppsCommands(program: Command): void {
         fail(err instanceof Error ? err.message : String(err));
       }
     });
+
+  // -------------------------------------------------------------------------------------------
+  // Per-app auto-rollback config + webhook — both previously either a single hardcoded global
+  // (crash-rate threshold) or nonexistent (webhook notifications). Null fields mean "use the
+  // default"/"none configured", not zero/disabled.
+  // -------------------------------------------------------------------------------------------
+  const autoRollback = apps.command("auto-rollback").description("Configure per-app crash-aware auto-rollback + webhook");
+
+  autoRollback
+    .command("get")
+    .description("Show an app's auto-rollback config (GET /apps/:appId)")
+    .requiredOption("--app <slug>", "App slug")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: { app: string; apiUrl?: string }) => {
+      const { client } = buildClient({ apiUrl: opts.apiUrl, app: opts.app });
+      const { app } = await client.get<{ app: App }>(`/apps/${(await resolveApp(client, opts.app)).id}`);
+      printKeyValue({
+        minSampleSize: app.autoRollbackMinSampleSize ?? pc.dim("(default: 10)"),
+        crashRateThreshold: app.autoRollbackCrashRateThreshold ?? pc.dim("(default: 0.05)"),
+        observationWindowMs: app.autoRollbackObservationWindowMs ?? pc.dim("(default: 300000)"),
+        webhookUrl: app.webhookUrl ?? pc.dim("(none configured)"),
+      });
+    });
+
+  autoRollback
+    .command("set")
+    .description("Update an app's auto-rollback config and/or webhook (PATCH /apps/:appId/auto-rollback-config)")
+    .requiredOption("--app <slug>", "App slug")
+    .option("--min-sample-size <n>", "Minimum apply_success + crash_detected reports before evaluating")
+    .option("--crash-rate-threshold <ratio>", "Crash ratio (0-1) that triggers rollback, e.g. 0.05 for 5%")
+    .option("--window-minutes <n>", "Only count events within this many minutes of each other")
+    .option("--webhook-url <url>", "POSTed a JSON payload on every rollback (manual or automatic)")
+    .option("--clear-webhook", "Remove the currently configured webhook URL")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(
+      async (opts: {
+        app: string;
+        minSampleSize?: string;
+        crashRateThreshold?: string;
+        windowMinutes?: string;
+        webhookUrl?: string;
+        clearWebhook?: boolean;
+        apiUrl?: string;
+      }) => {
+        const { client } = buildClient({ apiUrl: opts.apiUrl, app: opts.app });
+        const resolvedApp = await resolveApp(client, opts.app);
+
+        const body: Record<string, number | string | null> = {};
+        if (opts.minSampleSize !== undefined) body.minSampleSize = Number(opts.minSampleSize);
+        if (opts.crashRateThreshold !== undefined) body.crashRateThreshold = Number(opts.crashRateThreshold);
+        if (opts.windowMinutes !== undefined) body.observationWindowMs = Number(opts.windowMinutes) * 60_000;
+        if (opts.webhookUrl !== undefined) body.webhookUrl = opts.webhookUrl;
+        if (opts.clearWebhook) body.webhookUrl = null;
+
+        if (Object.keys(body).length === 0) {
+          fail("Nothing to update — pass at least one of --min-sample-size, --crash-rate-threshold, --window-minutes, --webhook-url, or --clear-webhook");
+        }
+
+        const { app } = await client.patch<{ app: App }>(`/apps/${resolvedApp.id}/auto-rollback-config`, body);
+        console.log(pc.green(`✔ Updated auto-rollback config for ${app.slug}`));
+        printKeyValue({
+          minSampleSize: app.autoRollbackMinSampleSize ?? pc.dim("(default: 10)"),
+          crashRateThreshold: app.autoRollbackCrashRateThreshold ?? pc.dim("(default: 0.05)"),
+          observationWindowMs: app.autoRollbackObservationWindowMs ?? pc.dim("(default: 300000)"),
+          webhookUrl: app.webhookUrl ?? pc.dim("(none configured)"),
+        });
+      },
+    );
 }
