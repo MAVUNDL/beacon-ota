@@ -84,7 +84,8 @@ export function ReleaseTable({
             disabled={
               row.original.status === "rolled_back" ||
               row.original.status === "disabled" ||
-              row.original.status === "pending_approval"
+              row.original.status === "pending_approval" ||
+              row.original.status === "scheduled"
             }
             onChanged={onChanged}
             className="w-40"
@@ -121,7 +122,11 @@ export function ReleaseTable({
           <Button
             variant="ghost"
             size="sm"
-            disabled={row.original.status === "rolled_back" || row.original.status === "pending_approval"}
+            disabled={
+              row.original.status === "rolled_back" ||
+              row.original.status === "pending_approval" ||
+              row.original.status === "scheduled"
+            }
             onClick={() => setRollbackTarget(row.original)}
           >
             <RotateCcw /> Rollback

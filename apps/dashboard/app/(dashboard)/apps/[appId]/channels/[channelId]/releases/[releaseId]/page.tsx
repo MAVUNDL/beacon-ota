@@ -180,6 +180,7 @@ export default function ReleaseDetailPage() {
   const crashIsHigh = crashRate >= CRASH_RATE_WARNING_THRESHOLD;
   const isTerminal = release.status === "rolled_back" || release.status === "disabled";
   const isPending = release.status === "pending_approval";
+  const isScheduled = release.status === "scheduled";
   const isOwnRelease = user != null && release.createdByUserId === user.id;
 
   return (
@@ -195,6 +196,9 @@ export default function ReleaseDetailPage() {
             Targets {release.targetAppVersion} · Shipped {formatDateTime(release.createdAt)}
             {release.authorName && <> by {release.authorName}</>}
             {release.promotedFromReleaseId && <> · promoted from another channel</>}
+            {isScheduled && release.scheduledActivationAt && (
+              <> · ⏱ activates automatically at {formatDateTime(release.scheduledActivationAt)}</>
+            )}
           </p>
           {release.description && <p className="mt-2 max-w-2xl text-sm">{release.description}</p>}
           {release.secretScanFindings && release.secretScanFindings.length > 0 && (
@@ -236,6 +240,11 @@ export default function ReleaseDetailPage() {
             </>
           ) : (
             <>
+              {isScheduled && (
+                <Button variant="outline" disabled={isMutatingStatus} onClick={() => setStatus("active")}>
+                  <Rocket /> Activate now
+                </Button>
+              )}
               {release.status === "active" && (
                 <Button variant="outline" disabled={isMutatingStatus} onClick={() => setStatus("paused")}>
                   <Pause /> Pause
@@ -246,7 +255,7 @@ export default function ReleaseDetailPage() {
                   <Rocket /> Resume
                 </Button>
               )}
-              {!isTerminal && release.rolloutPercentage < 100 && (
+              {!isTerminal && !isScheduled && release.rolloutPercentage < 100 && (
                 <Button variant="outline" disabled={isMutatingStatus} onClick={promoteToFull}>
                   <Zap /> Promote to 100%
                 </Button>
@@ -262,7 +271,7 @@ export default function ReleaseDetailPage() {
             />
           )}
           <AllowlistDialog releaseId={release.id} releaseLabel={release.label} />
-          <Button variant="destructive" disabled={isTerminal || isPending} onClick={() => setRollbackOpen(true)}>
+          <Button variant="destructive" disabled={isTerminal || isPending || isScheduled} onClick={() => setRollbackOpen(true)}>
             <RotateCcw /> Rollback
           </Button>
         </div>
@@ -303,7 +312,7 @@ export default function ReleaseDetailPage() {
           <RolloutSlider
             releaseId={release.id}
             initialValue={release.rolloutPercentage}
-            disabled={isTerminal || isPending}
+            disabled={isTerminal || isPending || isScheduled}
             onChanged={() => refetchRelease()}
           />
         </CardContent>

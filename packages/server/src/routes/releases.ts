@@ -127,6 +127,11 @@ const CreateReleaseSchema = z.object({
     .string()
     .optional()
     .transform((v) => v === "true"),
+  // ISO 8601 — when set and in the future, the release starts as "scheduled" (invisible to every
+  // device, same mechanism as "pending_approval") and a background tick
+  // (scheduledReleaseScheduler.ts) flips it to "active" automatically once this time passes.
+  // Ignored (treated as "activate immediately") if it's already in the past.
+  activateAt: z.string().datetime().optional(),
 });
 
 releaseRoutes.post("/channels/:channelId/releases", async (c) => {
@@ -150,7 +155,10 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
     sourcePatch,
     projectFiles,
     ignoreSecretWarnings,
+    activateAt,
   } = parsed.data;
+
+  const scheduledActivationAt = activateAt && new Date(activateAt) > new Date() ? new Date(activateAt) : null;
 
   if (!isValidRange(targetAppVersion)) {
     return c.json({ error: `Invalid semver range: ${targetAppVersion}` }, 400);
@@ -228,6 +236,14 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
     }
   }
 
+  // Two independent gates that can each delay a release going live, checked in this order:
+  // approval (a safety review, if the channel requires it) beats scheduling (a timing choice) —
+  // approving a scheduled-but-ungated release moves it to "scheduled", not straight to "active"
+  // (see the `approve` route below). Either way the rollout percentage requested above is
+  // preserved as-is; it just can't take effect — and won't be served to any device, since
+  // deviceApi.ts only ever considers status "active" — until whichever gate applies clears.
+  const initialStatus = owned.channel.requireApproval ? "pending_approval" : scheduledActivationAt ? "scheduled" : "active";
+
   const [release] = await db
     .insert(releases)
     .values({
@@ -243,17 +259,14 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
       signature,
       isMandatory: isMandatory ?? false,
       rolloutPercentage,
-      // Gated channel: parks the release at "pending_approval" regardless of the rollout
-      // percentage requested above — that value is preserved as-is, it just can't take effect
-      // (and won't be served to any device — deviceApi.ts only ever considers "active") until a
-      // teammate other than its own creator approves it below.
-      status: owned.channel.requireApproval ? "pending_approval" : "active",
+      status: initialStatus,
+      scheduledActivationAt,
       description: description ?? null,
       commitSha: commitSha ?? null,
       sourcePatch: sourcePatch ?? null,
       secretScanFindings: secretFindings.length > 0 ? secretFindings : null,
       createdByUserId: c.get("session").userId,
-      promotedAt: !owned.channel.requireApproval && rolloutPercentage > 0 ? new Date() : null,
+      promotedAt: initialStatus === "active" && rolloutPercentage > 0 ? new Date() : null,
     })
     .returning();
 
@@ -294,12 +307,17 @@ releaseRoutes.patch("/releases/:releaseId", zValidator("json", UpdateReleaseSche
   // than let the next scheduler tick silently overwrite the manual change (or keep climbing a
   // release that was just paused or rolled back). See rolloutRampScheduler.ts's doc comment.
   const cancelsRamp = patch.rolloutPercentage !== undefined || (patch.status !== undefined && patch.status !== "active");
+  // A future scheduledActivationAt is superseded by ANY manual status/rollout change, including
+  // an explicit "go active now" — that's the whole point of overriding it manually. See
+  // scheduledReleaseScheduler.ts's doc comment.
+  const cancelsSchedule = patch.rolloutPercentage !== undefined || patch.status !== undefined;
 
   const [updated] = await db
     .update(releases)
     .set({
       ...patch,
       ...(cancelsRamp ? CLEARED_RAMP_FIELDS : {}),
+      ...(cancelsSchedule ? { scheduledActivationAt: null } : {}),
       promotedAt: patch.rolloutPercentage && patch.rolloutPercentage > 0 ? new Date() : owned.release.promotedAt,
     })
     .where(eq(releases.id, owned.release.id))
@@ -353,7 +371,7 @@ releaseRoutes.post("/releases/:releaseId/rollback", async (c) => {
 
   const [updated] = await db
     .update(releases)
-    .set({ status: "rolled_back", rolloutPercentage: 0, ...CLEARED_RAMP_FIELDS })
+    .set({ status: "rolled_back", rolloutPercentage: 0, scheduledActivationAt: null, ...CLEARED_RAMP_FIELDS })
     .where(eq(releases.id, owned.release.id))
     .returning();
 
@@ -397,13 +415,19 @@ releaseRoutes.post("/releases/:releaseId/approve", async (c) => {
     return c.json({ error: "You can't approve your own release — ask a teammate to review it" }, 403);
   }
 
+  // Approval clears the "pending_approval" gate, but a still-future scheduledActivationAt means
+  // the release isn't meant to go live yet either — it moves to "scheduled" instead of "active",
+  // and scheduledReleaseScheduler.ts's tick takes it the rest of the way once that time arrives.
+  const stillScheduled = owned.release.scheduledActivationAt != null && owned.release.scheduledActivationAt > new Date();
+  const nextStatus = stillScheduled ? "scheduled" : "active";
+
   const [updated] = await db
     .update(releases)
     .set({
-      status: "active",
+      status: nextStatus,
       approvedByUserId: c.get("session").userId,
       approvedAt: new Date(),
-      promotedAt: owned.release.rolloutPercentage > 0 ? new Date() : owned.release.promotedAt,
+      promotedAt: nextStatus === "active" && owned.release.rolloutPercentage > 0 ? new Date() : owned.release.promotedAt,
     })
     .where(eq(releases.id, owned.release.id))
     .returning();

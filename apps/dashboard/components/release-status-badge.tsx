@@ -8,6 +8,7 @@ const STATUS_VARIANT: Record<ReleaseStatus, "success" | "secondary" | "destructi
   rolled_back: "destructive",
   disabled: "outline",
   pending_approval: "warning",
+  scheduled: "warning",
 };
 
 const STATUS_LABEL: Record<ReleaseStatus, string> = {
@@ -16,6 +17,7 @@ const STATUS_LABEL: Record<ReleaseStatus, string> = {
   rolled_back: "Rolled back",
   disabled: "Disabled",
   pending_approval: "Pending approval",
+  scheduled: "Scheduled",
 };
 
 export function ReleaseStatusBadge({ status }: { status: ReleaseStatus }) {

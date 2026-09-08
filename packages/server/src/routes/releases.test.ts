@@ -23,6 +23,7 @@ import { eq } from "drizzle-orm";
 import { closeDb, db, organizations } from "@beacon/db";
 import { app } from "../index.js";
 import { runRolloutRampTick } from "../lib/rolloutRampScheduler.js";
+import { runScheduledReleaseTick } from "../lib/scheduledReleaseScheduler.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -1124,6 +1125,104 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(created.body.release.secretScanFindings).toHaveLength(1);
     expect(created.body.release.secretScanFindings[0].kind).toBe("JSON Web Token");
     expect(created.body.release.secretScanFindings[0].severity).toBe("medium");
+  });
+
+  it("a release deployed with a future activateAt starts scheduled, invisible until its time, then goes active on tick", async () => {
+    const activateAt = new Date(Date.now() + HOUR_MS);
+    const form = releaseBundle("scheduled-release");
+    form.append("activateAt", activateAt.toISOString());
+
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: form,
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.release.status).toBe("scheduled");
+    expect(new Date(created.body.release.scheduledActivationAt).getTime()).toBe(activateAt.getTime());
+    expect(created.body.release.promotedAt).toBeNull();
+
+    // Before the scheduled time: a tick must be a complete no-op.
+    await runScheduledReleaseTick(new Date(activateAt.getTime() - 1000));
+    const stillScheduled = await jsonRequest(`/api/v1/releases/${created.body.release.id}`, { token: ctx.token });
+    expect(stillScheduled.body.release.status).toBe("scheduled");
+
+    // After the scheduled time: the tick activates it for real.
+    await runScheduledReleaseTick(new Date(activateAt.getTime() + 1000));
+    const activated = await jsonRequest(`/api/v1/releases/${created.body.release.id}`, { token: ctx.token });
+    expect(activated.body.release.status).toBe("active");
+    expect(activated.body.release.scheduledActivationAt).toBeNull();
+    expect(activated.body.release.promotedAt).toBeTruthy();
+  });
+
+  it("approving a scheduled release in a gated channel moves it to 'scheduled', not straight to 'active'", async () => {
+    const createApp = await jsonRequest("/api/v1/apps", {
+      method: "POST",
+      token: ctx.token,
+      body: JSON.stringify({
+        name: "Approval Plus Schedule App",
+        slug: `test-approval-schedule-${Date.now()}`,
+        platform: "android",
+        bundleId: "com.test.approvalschedule",
+      }),
+    });
+    const channels = await jsonRequest(`/api/v1/apps/${createApp.body.app.id}/channels`, { token: ctx.token });
+    const production = channels.body.channels.find((c: { name: string }) => c.name === "production");
+    await jsonRequest(`/api/v1/apps/${createApp.body.app.id}/channels/${production.id}`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ requireApproval: true }),
+    });
+
+    const activateAt = new Date(Date.now() + HOUR_MS);
+    const form = releaseBundle("gated-and-scheduled");
+    form.append("activateAt", activateAt.toISOString());
+    const created = await jsonRequest(`/api/v1/channels/${production.id}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: form,
+    });
+    // Approval gate takes priority over scheduling on creation.
+    expect(created.body.release.status).toBe("pending_approval");
+    expect(new Date(created.body.release.scheduledActivationAt).getTime()).toBe(activateAt.getTime());
+
+    const teammateToken = await secondTeammateToken(ctx, "schedule-approver");
+    const approved = await jsonRequest(`/api/v1/releases/${created.body.release.id}/approve`, {
+      method: "POST",
+      token: teammateToken,
+    });
+    // Approved, but the schedule still hasn't arrived — moves to "scheduled", not "active".
+    expect(approved.body.release.status).toBe("scheduled");
+    expect(approved.body.release.promotedAt).toBeNull();
+
+    await runScheduledReleaseTick(new Date(activateAt.getTime() + 1000));
+    const activated = await jsonRequest(`/api/v1/releases/${created.body.release.id}`, { token: ctx.token });
+    expect(activated.body.release.status).toBe("active");
+  });
+
+  it("a manual status change cancels a pending schedule instead of letting a later tick reactivate it", async () => {
+    const activateAt = new Date(Date.now() + HOUR_MS);
+    const form = releaseBundle("scheduled-then-paused");
+    form.append("activateAt", activateAt.toISOString());
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: form,
+    });
+    expect(created.body.release.status).toBe("scheduled");
+
+    const paused = await jsonRequest(`/api/v1/releases/${created.body.release.id}`, {
+      method: "PATCH",
+      token: ctx.token,
+      body: JSON.stringify({ status: "paused" }),
+    });
+    expect(paused.body.release.status).toBe("paused");
+    expect(paused.body.release.scheduledActivationAt).toBeNull();
+
+    // The release is no longer "scheduled", so a tick past the original time must leave it alone.
+    await runScheduledReleaseTick(new Date(activateAt.getTime() + 1000));
+    const afterTick = await jsonRequest(`/api/v1/releases/${created.body.release.id}`, { token: ctx.token });
+    expect(afterTick.body.release.status).toBe("paused");
   });
 });
 

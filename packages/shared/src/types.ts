@@ -26,6 +26,9 @@ export const ReleaseStatusEnum = z.enum([
   // other than its own creator approves it. See packages/server/src/routes/releases.ts's
   // POST /releases/:id/approve and /reject.
   "pending_approval",
+  // Uploaded now, goes live automatically at a future scheduledActivationAt — see
+  // packages/server/src/lib/scheduledReleaseScheduler.ts.
+  "scheduled",
 ]);
 export type ReleaseStatus = z.infer<typeof ReleaseStatusEnum>;
 
@@ -151,6 +154,9 @@ export const ReleaseSchema = z.object({
   secretScanFindings: z
     .array(z.object({ kind: z.string(), severity: z.enum(["high", "medium"]), redacted: z.string() }))
     .nullable(),
+  // Set whenever this release was created (or approved) with a future activation time — see
+  // ReleaseStatusEnum's "scheduled" comment. Null once it's gone live, or if it was never scheduled.
+  scheduledActivationAt: z.coerce.date().nullable(),
   createdAt: z.coerce.date(),
   promotedAt: z.coerce.date().nullable(),
 });

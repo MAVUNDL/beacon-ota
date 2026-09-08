@@ -43,6 +43,13 @@
       "when": 1788899362774,
       "tag": "0005_flippant_terrax",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1788899854410,
+      "tag": "0006_burly_ted_forrester",
+      "breakpoints": true
     }
   ]
 }

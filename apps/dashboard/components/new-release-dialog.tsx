@@ -31,6 +31,7 @@ export function NewReleaseDialog({ channelId, onCreated }: { channelId: string; 
   const [isMandatory, setIsMandatory] = React.useState(false);
   const [rollout, setRollout] = React.useState(10);
   const [description, setDescription] = React.useState("");
+  const [activateAt, setActivateAt] = React.useState("");
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   function resetForm() {
@@ -39,6 +40,7 @@ export function NewReleaseDialog({ channelId, onCreated }: { channelId: string; 
     setIsMandatory(false);
     setRollout(10);
     setDescription("");
+    setActivateAt("");
   }
 
   function pickFile(f: File | undefined | null) {
@@ -60,6 +62,7 @@ export function NewReleaseDialog({ channelId, onCreated }: { channelId: string; 
       formData.set("isMandatory", String(isMandatory));
       formData.set("rolloutPercentage", String(rollout));
       if (description) formData.set("description", description);
+      if (activateAt) formData.set("activateAt", new Date(activateAt).toISOString());
 
       await api.channels.releases.create(channelId, formData);
       toast.success("Release created");
@@ -178,6 +181,15 @@ export function NewReleaseDialog({ channelId, onCreated }: { channelId: string; 
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="activateAt">Schedule for later (optional)</Label>
+            <Input id="activateAt" type="datetime-local" value={activateAt} onChange={(e) => setActivateAt(e.target.value)} />
+            <p className="text-muted-foreground text-xs">
+              Leave blank to go live now (subject to any approval requirement). Set a future time and this release
+              stays invisible to devices until then.
+            </p>
           </div>
 
           <DialogFooter className="mt-2">

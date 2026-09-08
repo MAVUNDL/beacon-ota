@@ -26,6 +26,10 @@ export const releaseStatusEnum = pgEnum("release_status", [
   // needs no changes there) until a teammate other than its own creator approves it via
   // `POST /releases/:id/approve`. See that route in releases.ts for the self-approval guard.
   "pending_approval",
+  // Uploaded now, goes live automatically at `releases.scheduledActivationAt` — also invisible to
+  // devices until then, same mechanism as "pending_approval". See
+  // packages/server/src/lib/scheduledReleaseScheduler.ts.
+  "scheduled",
 ]);
 export const deploymentEventTypeEnum = pgEnum("deployment_event_type", [
   "check",
@@ -208,6 +212,12 @@ export const releases = pgTable(
     // nothing matched; an empty array is never stored. Kept even after the release ships so the
     // dashboard can still show what was flagged, not just whoever ran `beacon deploy` at the time.
     secretScanFindings: jsonb("secret_scan_findings").$type<{ kind: string; severity: "high" | "medium"; redacted: string }[]>(),
+    // Set whenever the release was created (or approved — see releases.ts's `approve` route) with
+    // a future activation time. `scheduledReleaseScheduler.ts`'s background tick flips
+    // status:"scheduled" to "active" the moment this passes; any manual status/rollout change in
+    // the meantime clears it (see releases.ts's PATCH handler) since a manual override supersedes
+    // the schedule, same convention as the rollout ramp's own cancel-on-manual-change rule.
+    scheduledActivationAt: timestamp("scheduled_activation_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     promotedAt: timestamp("promoted_at", { withTimezone: true }),
   },

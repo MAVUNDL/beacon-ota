@@ -13,6 +13,7 @@ import { deviceApiRoutes } from "./routes/deviceApi.js";
 import { orgsRoutes } from "./routes/orgs.js";
 import { qaSessionRoutes } from "./routes/qaSessions.js";
 import { startRolloutRampScheduler } from "./lib/rolloutRampScheduler.js";
+import { startScheduledReleaseScheduler } from "./lib/scheduledReleaseScheduler.js";
 
 const app = new Hono();
 
@@ -100,6 +101,7 @@ if (isMainModule) {
   // Only in the real server process — see rolloutRampScheduler.ts's doc comment for why an
   // imported `app` (releases.test.ts) must never also start a real background interval.
   startRolloutRampScheduler();
+  startScheduledReleaseScheduler();
 }
 
 export { app };

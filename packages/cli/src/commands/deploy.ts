@@ -20,6 +20,7 @@ interface DeployOpts {
   description?: string;
   commit?: string;
   allowSecrets: boolean;
+  activateAt?: string;
   apiUrl?: string;
 }
 
@@ -184,6 +185,10 @@ export function registerDeployCommand(program: Command): void {
       "Deploy anyway if the bundle scan finds a high-severity possible secret (see the scan's own findings before using this)",
       false,
     )
+    .option(
+      "--activate-at <iso-datetime>",
+      "Upload now, but don't go live until this time (ISO 8601, e.g. 2026-01-01T09:00:00Z) — invisible to devices until then, same as a pending approval",
+    )
     .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
     .action(async (opts: DeployOpts) => {
       const { client, resolved } = buildClient({ apiUrl: opts.apiUrl, app: opts.app, channel: opts.channel });
@@ -194,6 +199,13 @@ export function registerDeployCommand(program: Command): void {
       const rolloutNum = Number(opts.rollout);
       if (!Number.isFinite(rolloutNum) || rolloutNum < 0 || rolloutNum > 100) {
         fail(`--rollout must be a number between 0 and 100 (got "${opts.rollout}")`);
+      }
+
+      let activateAtIso: string | undefined;
+      if (opts.activateAt) {
+        const parsed = new Date(opts.activateAt);
+        if (Number.isNaN(parsed.getTime())) fail(`--activate-at must be a valid ISO 8601 date/time (got "${opts.activateAt}")`);
+        activateAtIso = parsed.toISOString();
       }
 
       const spinner = ora("Resolving app & channel").start();
@@ -235,6 +247,7 @@ export function registerDeployCommand(program: Command): void {
       if (sourcePatch) form.append("sourcePatch", sourcePatch);
       if (projectFilesJson) form.append("projectFiles", projectFilesJson);
       if (opts.allowSecrets) form.append("ignoreSecretWarnings", "true");
+      if (activateAtIso) form.append("activateAt", activateAtIso);
 
       try {
         const { release } = await client.postForm<{ release: Release }>(`/channels/${channel.id}/releases`, form);
@@ -246,6 +259,11 @@ export function registerDeployCommand(program: Command): void {
             const severity = finding.severity === "high" ? pc.red("[high]") : pc.yellow("[medium]");
             console.log(pc.yellow(`  ${severity} ${finding.kind}: ${finding.redacted}`));
           }
+        }
+        if (release.status === "scheduled" && release.scheduledActivationAt) {
+          console.log(pc.cyan(`⏱ Scheduled — goes live automatically at ${new Date(release.scheduledActivationAt).toLocaleString()}.`));
+        } else if (release.status === "pending_approval" && opts.activateAt) {
+          console.log(pc.dim(`Also awaiting approval — once approved, it'll wait for ${new Date(activateAtIso!).toLocaleString()} before going live.`));
         }
         if (commitSha) {
           console.log(
