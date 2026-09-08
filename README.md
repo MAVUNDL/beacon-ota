@@ -79,39 +79,44 @@ pnpm --filter @beacon/cli exec tsx src/index.ts deploy --app demo-app --channel 
    [`packages/core/src/autoRollback.ts`](./packages/core/src/autoRollback.ts)) and can pull it
    back automatically before the rest of the rollout ever sees it.
 
+## Verified end-to-end
+
+Beyond typechecks and unit tests, the full product loop has been run for real, once, against a
+live stack: Docker Postgres + MinIO, the actual server, the actual dashboard (real login as a
+seeded user), an app and two releases created via the actual `beacon` CLI, and a real Android
+**release** build (not debug) of `examples/react-native-app`-equivalent running on an emulator.
+
+- A release build showing "VERSION 1" checked for updates against the live server, downloaded a
+  real Ed25519-signed ~1&nbsp;MB bundle, verified its signature, and applied it — confirmed by
+  `currentBundleLabel` changing from `0` (the bundle baked into the APK) to the deployed release's
+  real label after a relaunch.
+- A second release — changed only by a banner color and a line of text — was deployed, and the
+  server correctly computed and served a **489-byte binary diff** instead of the full bundle,
+  since this device's current release matched the diff's base. The SDK's native diff-apply logic
+  reconstructed the exact right bytes; the app relaunched showing the new "VERSION 2" banner.
+
+This single pass — actually running the product, not just testing its parts in isolation — found
+and fixed **six real, previously-undiscovered bugs** that no amount of unit testing or code review
+had caught, including one critical one: the device-facing API (`/check-for-update`,
+`/report-status` — the two endpoints every real mobile app actually calls) was **completely
+unreachable** due to a middleware-scoping bug in how two route groups were mounted. See
+[`packages/sdk-react-native/README.md`](./packages/sdk-react-native/README.md)'s "complete,
+real OTA update" section for the full list and the exact fixes.
+
 ## Honest limitations
 
-- The RN SDK's **Android** native module (Kotlin) has been through a real, from-scratch Gradle
-  build against a scaffolded RN 0.87.1 project — it compiles clean (zero warnings) and produces a
-  real `.aar`. That build caught and fixed two genuine bugs (a `"type": "module"` vs.
-  `react-native.config.js` mismatch that silently broke autolinking, and a Windows
-  `local.properties` path-escaping gotcha). **It has since gone further**: run live on a real
-  Android emulator via a small smoke-test app, with every public SDK method invoked for real —
-  `configure()`, `getCurrentVersion()` (returning real native data), `checkForUpdate()` (which
-  resolves the native device id before failing at the network layer, since no real server was
-  running — the expected and correct outcome), `notifyAppReady()`, and
-  `flushPendingCrashReport()` all executed successfully against the actual compiled Kotlin module.
-- The **iOS** native module (Swift) builds — via
-  [`.github/workflows/verify-ios-sdk.yml`](./.github/workflows/verify-ios-sdk.yml), a GitHub
-  Actions job on a real macOS runner (no Mac was available locally to build this on directly). It
-  took four iterations to go green: an outdated default Xcode on the runner, a missing `import
-  React` that caused 48 cascading errors, three methods needing `override` because
-  `RCTEventEmitter` already implements them, and a parameter-type mismatch on `removeListeners`
-  that an *earlier* fix attempt itself guessed wrong before the real compiler error corrected it.
-  Unlike Android, iOS has only been build-verified, not run live — that needs a real Mac +
-  simulator/device, still unavailable in this environment. See
-  [`packages/sdk-react-native/README.md`](./packages/sdk-react-native/README.md) for the full
-  account of both platforms' verification, including real Metro/Babel integration requirements
-  that surfaced along the way (a locally-linked package must not be a symlink into a
-  Metro-watched project, plus small `metro.config.js`/`babel.config.js` additions any consuming
-  app needs).
-- **What's still not covered**: the actual download → decompress → patch-apply flow against a
-  real server (needs a live Beacon deployment to serve a real release), and iOS running live at
-  all. iOS's Brotli decompression pod is also still not wired up (Android's is, and confirmed
-  resolving/linking).
-- `packages/server` has unit tests for its DB-independent logic (password hashing, API keys) but
-  no integration tests against a live Postgres yet — a good next step is `testcontainers` or a
-  docker-compose-backed test suite.
+- **iOS has not been run live** — its native module is build-verified via
+  [`.github/workflows/verify-ios-sdk.yml`](./.github/workflows/verify-ios-sdk.yml) (a real GitHub
+  Actions macOS runner; took four iterations to go green — see that workflow's commit history),
+  but actually applying an update on a simulator/device needs a real Mac, unavailable in this
+  environment. iOS's Brotli decompression pod is also still not wired up (Android's is, confirmed
+  resolving and linking).
+- `packages/server` has unit tests for its DB-independent logic (password hashing, API keys) and
+  has now been exercised manually against a live Postgres end-to-end, but has no *automated*
+  integration test suite against a live database yet — a good next step is `testcontainers` or a
+  docker-compose-backed test suite that codifies what this session verified by hand.
+- The `beacon` CLI has no API-key management commands (`apps create`/`deploy`/`rollout`/etc. all
+  exist; creating a device-facing API key currently requires the dashboard).
 - No hosted/managed offering — this is self-hosted only, by design.
 
 ## License

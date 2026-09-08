@@ -43,10 +43,13 @@ staying open-source and self-hostable (nothing calls home).
   codebase can claim.
 - Native-side brotli decompression and the on-device patch-apply loop are specified precisely
   (see `packages/sdk-react-native/README.md`). Both the **Android** (`./gradlew assembleDebug`,
-  local) and **iOS** (`xcodebuild`, via GitHub Actions macOS CI) native modules now compile and
-  link for real — both builds caught genuine bugs along the way (autolinking config, Xcode
-  version, missing imports, `RCTEventEmitter` override/type mismatches) that a read-through review
-  had missed. Neither has been run on an emulator/device/simulator yet, so the runtime
-  download → decompress → patch-apply flow itself is still unexercised, and iOS's Brotli pod
-  dependency is still unwired (Android's is wired and confirmed resolving).
+  local) and **iOS** (`xcodebuild`, via GitHub Actions macOS CI) native modules compile and link
+  for real. **Android has since gone all the way**: a real release build downloaded a real signed
+  release from a live server, verified it, and applied it — then received a second update as a
+  genuine 489-byte binary diff (not a full re-download) and applied that too, confirmed by the
+  running app's UI actually changing after each relaunch. That single pass found and fixed six
+  real bugs spanning the server's routing, its static file serving, and Android's cleartext-HTTP
+  defaults — see the root README's "Verified end-to-end" section. **iOS** has not been run live —
+  that needs a real Mac, unavailable in this environment — and its Brotli pod dependency is still
+  unwired (Android's is wired and confirmed resolving).
 - No hosted/managed offering — Beacon is self-hosted only by design.

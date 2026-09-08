@@ -103,6 +103,51 @@ This caught and fixed two real bugs the "specified but unbuilt" pass had missed:
   documented here because they cost real debugging time to track down and the fixes are exactly
   as shown above.
 
+**Update — a complete, real OTA update has now been delivered end-to-end.** The smoke test above
+only got `checkForUpdate()` as far as a network-layer error, since no server was running at the
+time. A full pass has since been run against an actually-live stack: real Postgres, a real Beacon
+server, a real dashboard login, a real app + release created via the real `beacon` CLI, a real
+Ed25519-signed bundle, downloaded and applied by this SDK's real Kotlin code, on a real
+**release-mode** APK (not debug — see the `MainApplication.kt` section below for why that
+distinction matters) running on a real emulator. Concretely, in one continuous session:
+  1. A release build showing a blue "VERSION 1" banner, `currentBundleLabel: 0` (the bundle baked
+     into the APK), called `checkForUpdate()` against the live server and got back a real signed
+     release.
+  2. `downloadUpdate()` pulled the real ~1 MB bundle; `applyUpdate()` verified its Ed25519
+     signature and committed it. Force-stopping and relaunching the app showed
+     `currentBundleLabel: 3` — proof the app was now booting from the OTA-applied file on disk,
+     not the APK's read-only assets.
+  3. A second release, differing from the first only by a banner color/text change, was deployed.
+     The server correctly computed and served a **489-byte binary diff** (not the ~1 MB full
+     bundle) once this specific device's `currentLabel` matched the diff's base release.
+     `applyDiffPatch` decompressed it, replayed the COPY/INSERT stream against the currently-active
+     bundle, and reconstructed the full new bundle byte-for-byte — verified by its Ed25519
+     signature passing and, on relaunch, a genuine green "VERSION 2" banner with new text,
+     `currentBundleLabel: 4`.
+  This is the strongest evidence in this repository that the SDK, the server's signing/diffing/
+  rollout logic, and the CLI/dashboard's release pipeline all interoperate correctly — not just
+  individually, but as the actual product loop a real user would drive.
+
+  This pass also caught real bugs *outside* this package that had never been exercised by any
+  previous test (unit tests and the earlier smoke test both mocked or short-circuited before
+  reaching them) — worth knowing if you're standing up your own Beacon server:
+  - `packages/server`'s device-facing API (`/check-for-update`, `/report-status`) was
+    **unreachable by any real device** until this pass — a routing/middleware bug meant the
+    dashboard's session-auth middleware unconditionally rejected every device request first. See
+    `packages/server/src/index.ts`'s git history for the fix and full explanation.
+  - The local-fs storage provider's static file server never actually served a file back out
+    correctly (a mount-prefix bug) — every bundle download would have 404'd. Also fixed; see
+    `packages/server/src/index.ts`.
+  - `GET /apps` was returning each app's encrypted signing-private-key blob to the dashboard
+    client, unlike every other apps endpoint. Fixed to match.
+  - The Android emulator gotcha of `localhost` resolving to the emulator itself rather than the
+    host machine (only `10.0.2.2` does) applies to the storage download URL too, not just the API
+    base URL — worth setting `BEACON_LOCAL_PUBLIC_BASE_URL=http://10.0.2.2:<port>/storage` rather
+    than the `localhost` default when testing against an emulator.
+  - A release build's `android:usesCleartextTraffic` defaults to `false` (RN's Gradle plugin sets
+    this per build type) — local HTTP dev servers need a `network_security_config.xml` scoped to
+    the dev host, not a blanket cleartext allowance.
+
 **Verified — iOS native module** (real toolchain, via GitHub Actions macOS CI — no local Mac was
 available to build this on directly, so `.github/workflows/verify-ios-sdk.yml` does the same
 scaffold-and-link dance as the Android check above, but on a `macos-15` runner): the workflow
@@ -168,6 +213,57 @@ cd ios && pod install   # iOS — autolinking picks up ios/BeaconUpdater.podspec
 Android autolinking (via `react-native.config.cjs`) should pick up
 `android/src/main/java/com/beacon/*` automatically on a modern RN CLI project — no manual
 `MainApplication.getPackages()` edit needed.
+
+### Required: point your app at the OTA-applied bundle (Android)
+
+Autolinking wires up the native *module*, but by itself an applied update is inert — the stock RN
+template always boots `assets://index.android.bundle`, which lives inside the read-only APK and
+can never be the file this SDK just downloaded and staged. Your `MainApplication.kt` has to check
+for an applied bundle and tell `ReactHost` to load it instead. **This exact pattern has been
+verified end-to-end** (real dashboard → real server → real signed release → real device, blue
+"v1" banner replaced by a green "v2" banner after an OTA update, with `currentBundleLabel`
+changing from `0` to the release's real label) — it is not a sketch:
+
+```kotlin
+// MainApplication.kt
+import java.io.File
+import com.beacon.BeaconUpdaterModule
+import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
+
+class MainApplication : Application(), ReactApplication {
+
+  private fun otaBundleFilePathOrNull(): String? {
+    val bundle = File(applicationContext.filesDir, "BeaconUpdater/bundle-current.js")
+    return if (bundle.exists()) bundle.absolutePath else null
+  }
+
+  override val reactHost: ReactHost by lazy {
+    getDefaultReactHost(
+      context = applicationContext,
+      packageList = PackageList(this).packages,
+      jsBundleFilePath = otaBundleFilePathOrNull(), // <- the whole integration
+    )
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    // Must run before `reactHost` is ever touched — this is the boot-time crash-aware rollback
+    // check (see "Crash-aware rollback contract" below). Revert-if-unhealthy has to happen here,
+    // not in JS, because by the time JS can run, this launch has already committed to a bundle.
+    BeaconUpdaterModule.performBootCheck(applicationContext)
+    loadReactNative(this)
+  }
+}
+```
+
+If your app still uses the classic bridge (`ReactNativeHost`/`getJSBundleFile()` override) rather
+than `DefaultReactHost`, the same idea applies: return `bundle-current.js`'s absolute path from
+`getJSBundleFile()` when it exists, `null`/the default otherwise.
+
+One important consequence: **this only works for release builds.** Debug builds load JS live from
+Metro over the dev server and never consult `jsBundleFilePath`/`getJSBundleFile()` at all — there
+is nothing to "OTA update" in debug mode, since Metro already serves whatever's on disk instantly.
+Test this integration with `./gradlew assembleRelease`, not a debug build.
 
 **You must add a native Brotli decoder dependency before this SDK will actually work** — see
 "Native Brotli dependency" below. This is the one piece of native functionality this SDK cannot
