@@ -26,6 +26,7 @@ import { BundleDiffView } from "@/components/bundle-diff-view";
 import { BundleFilesView } from "@/components/bundle-files-view";
 import { CompareToSelector } from "@/components/compare-to-selector";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { ProjectFilesView } from "@/components/project-files-view";
 import { PromoteReleaseDialog } from "@/components/promote-release-dialog";
 import { QaTestLab } from "@/components/qa-test-lab";
 import { ReleaseStatusBadge } from "@/components/release-status-badge";
@@ -242,6 +243,7 @@ export default function ReleaseDetailPage() {
             <TabsTrigger value="changes">Changes</TabsTrigger>
             <TabsTrigger value="files">Files</TabsTrigger>
             <TabsTrigger value="source">Source</TabsTrigger>
+            <TabsTrigger value="project">Project Files</TabsTrigger>
             <TabsTrigger value="qa">QA Test Lab</TabsTrigger>
           </TabsList>
           <CompareToSelector appId={appId} currentReleaseId={release.id} value={compareToReleaseId} onChange={setCompareToReleaseId} />
@@ -287,6 +289,9 @@ export default function ReleaseDetailPage() {
             </p>
           )}
           <SourceDiffView releaseId={release.id} />
+        </TabsContent>
+        <TabsContent value="project">
+          <ProjectFilesView releaseId={release.id} />
         </TabsContent>
         <TabsContent value="qa">
           <QaTestLab releaseId={release.id} />

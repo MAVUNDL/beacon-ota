@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import ora from "ora";
@@ -78,6 +78,87 @@ function computeLocalSourceDiff(fromSha: string, toSha: string): string | null {
   }
 }
 
+interface ProjectFile {
+  path: string;
+  size: number;
+  binary: boolean;
+  content: string | null;
+}
+
+// 3 MB — a real RN app's source tree (git-tracked files only: no node_modules, since git never
+// tracks that) is normally a few hundred KB to low single-digit MB; generous headroom without
+// letting a truly huge monorepo checkout bloat every future fetch of this release.
+const MAX_PROJECT_FILES_BYTES = 3 * 1024 * 1024;
+
+/** Parses `git cat-file --batch`'s output for a sequence of requested blobs, in the same order
+ *  they were requested (git guarantees response order matches request order). Works on the raw
+ *  `Buffer`, not a decoded string, since a batch of arbitrary repo files can include binary
+ *  content that isn't valid UTF-8 — decoding only happens per-file, after the binary check. */
+function parseCatFileBatch(output: Buffer, paths: string[]): ProjectFile[] {
+  const results: ProjectFile[] = [];
+  let offset = 0;
+  for (const path of paths) {
+    const headerEnd = output.indexOf(0x0a, offset);
+    if (headerEnd === -1) break; // truncated output — stop rather than guess
+    const header = output.subarray(offset, headerEnd).toString("utf-8");
+    offset = headerEnd + 1;
+
+    if (header.endsWith(" missing")) continue; // shouldn't happen — ls-tree just gave us this path
+
+    const match = header.match(/^[0-9a-f]+ blob (\d+)$/);
+    if (!match) break; // unexpected format — bail out entirely rather than risk misreading offsets
+
+    const size = Number(match[1]);
+    const content = output.subarray(offset, offset + size);
+    offset += size + 1; // skip the trailing newline git-cat-file always appends after content
+
+    const binary = content.includes(0); // a null byte never appears in genuine UTF-8 source text
+    results.push({ path, size, binary, content: binary ? null : content.toString("utf-8") });
+  }
+  return results;
+}
+
+/** Best-effort full snapshot of every git-tracked file at a commit — real file paths, real
+ *  content, not just what changed (that's `computeLocalSourceDiff` above). Powers the dashboard's
+ *  "Project Files" tab / `beacon releases tree`+`cat`: the actual project, browsable, the way
+ *  GitHub's own "Code" tab lets you browse a repo at a specific commit. Same reasoning as the
+ *  source diff for why this is captured locally by the CLI rather than fetched from a hosted git
+ *  provider: no token, no outbound call, works with any git host or none.
+ *
+ *  One `git cat-file --batch` call reads every blob in a single subprocess round-trip rather than
+ *  spawning one `git show` per file, which matters once a project has more than a handful of
+ *  files. Binary files (images, fonts) are listed by path and size but never have their content
+ *  read into memory or uploaded — only genuine text matters for "browse the source". Returns null
+ *  (not an error) for anything that isn't a git checkout, or when the whole snapshot would exceed
+ *  `MAX_PROJECT_FILES_BYTES` — this is a bonus, and deploy always proceeds regardless. */
+function computeProjectFilesSnapshot(commitSha: string): ProjectFile[] | null {
+  try {
+    const treeOutput = execFileSync("git", ["ls-tree", "-r", "--name-only", commitSha], {
+      cwd: process.cwd(),
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 10 * 1024 * 1024,
+    }).toString("utf-8");
+    const paths = treeOutput.split("\n").map((p) => p.trim()).filter(Boolean);
+    if (paths.length === 0) return null;
+
+    const batchInput = paths.map((p) => `${commitSha}:${p}`).join("\n") + "\n";
+    const result = spawnSync("git", ["cat-file", "--batch"], {
+      cwd: process.cwd(),
+      input: batchInput,
+      maxBuffer: MAX_PROJECT_FILES_BYTES * 2,
+    });
+    if (result.error || result.status !== 0 || !result.stdout) return null;
+
+    const files = parseCatFileBatch(result.stdout, paths);
+    const totalTextBytes = files.reduce((sum, f) => sum + (f.content?.length ?? 0), 0);
+    if (totalTextBytes > MAX_PROJECT_FILES_BYTES) return null; // all-or-nothing, same as the source diff's own cap
+
+    return files;
+  } catch {
+    return null; // not a git repo, git isn't installed, or the commit isn't available locally
+  }
+}
+
 export function registerDeployCommand(program: Command): void {
   program
     .command("deploy")
@@ -126,6 +207,13 @@ export function registerDeployCommand(program: Command): void {
         if (previousCommitSha) sourcePatch = computeLocalSourceDiff(previousCommitSha, commitSha);
       }
 
+      // The whole project, not just what changed — see computeProjectFilesSnapshot's doc comment.
+      // Independent of sourcePatch above: this attaches even for a release with no previous
+      // commit to diff against (e.g. the very first deploy), since "browse the project" doesn't
+      // need a comparison the way a diff does.
+      const projectFiles = commitSha ? computeProjectFilesSnapshot(commitSha) : null;
+      const projectFilesJson = projectFiles ? JSON.stringify(projectFiles) : null;
+
       const fileName = basename(opts.bundle);
       spinner.text = `Uploading ${fileName} to ${app.slug}/${channel.name}`;
 
@@ -138,6 +226,7 @@ export function registerDeployCommand(program: Command): void {
       if (opts.description) form.append("description", opts.description);
       if (commitSha) form.append("commitSha", commitSha);
       if (sourcePatch) form.append("sourcePatch", sourcePatch);
+      if (projectFilesJson) form.append("projectFiles", projectFilesJson);
 
       try {
         const { release } = await client.postForm<{ release: Release }>(`/channels/${channel.id}/releases`, form);
@@ -149,6 +238,13 @@ export function registerDeployCommand(program: Command): void {
               sourcePatch
                 ? `Captured a real source diff from commit ${commitSha.slice(0, 7)} — see the dashboard's "Source" tab or \`beacon releases source\`.`
                 : `Recorded commit ${commitSha.slice(0, 7)} (no source diff attached — no previous commit to compare against, or it wasn't available locally).`,
+            ),
+          );
+          console.log(
+            pc.dim(
+              projectFiles
+                ? `Captured the full project (${projectFiles.length} files) — see the dashboard's "Project Files" tab or \`beacon releases tree\`.`
+                : `Project Files not attached (checkout too large, or the commit wasn't available locally).`,
             ),
           );
         }

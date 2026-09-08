@@ -323,6 +323,20 @@ export const api = {
           hunks: DiffHunkDto[];
         }[];
       }>(`/releases/${releaseId}/source-diff`),
+    // The whole project at this release's commit, browsable — GitHub's "Code" tab, not its diff
+    // view. Same capture mechanism as sourceDiff (a real local git read at deploy time). `files`
+    // omits content (the tree can be sizeable) — fetch one file's content with `projectFileContent`.
+    projectFiles: (releaseId: string) =>
+      request<{
+        available: boolean;
+        reason?: string;
+        commitSha?: string;
+        files?: { path: string; size: number; binary: boolean }[];
+      }>(`/releases/${releaseId}/project-files`),
+    projectFileContent: (releaseId: string, path: string) =>
+      request<{ path: string; size: number; content: string }>(
+        `/releases/${releaseId}/project-files/content?path=${encodeURIComponent(path)}`,
+      ),
     analytics: (releaseId: string) =>
       request<{
         releaseId: string;

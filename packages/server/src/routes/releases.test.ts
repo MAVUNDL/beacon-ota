@@ -825,6 +825,64 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(diff.body.reason).toMatch(/git checkout/i);
   });
 
+  it("captures and serves a real project file snapshot — the whole project, not just what changed", async () => {
+    const snapshot = [
+      { path: "App.tsx", size: 42, binary: false, content: 'export default function App() {\n  return null;\n}\n' },
+      { path: "components/Header.tsx", size: 20, binary: false, content: "export function Header() {}\n" },
+      { path: "assets/icon.png", size: 1024, binary: true, content: null },
+    ];
+    const created = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: (() => {
+        const form = releaseBundle("project-files-snapshot");
+        form.append("commitSha", "cccc222");
+        form.append("projectFiles", JSON.stringify(snapshot));
+        return form;
+      })(),
+    });
+
+    const list = await jsonRequest(`/api/v1/releases/${created.body.release.id}/project-files`, { token: ctx.token });
+    expect(list.status).toBe(200);
+    expect(list.body.available).toBe(true);
+    expect(list.body.commitSha).toBe("cccc222");
+    expect(list.body.files).toHaveLength(3);
+    // The list is deliberately light — no `content` field, just enough to render a file tree.
+    expect(list.body.files.every((f: any) => !("content" in f))).toBe(true); // eslint-disable-line @typescript-eslint/no-explicit-any
+    const appEntry = list.body.files.find((f: any) => f.path === "App.tsx"); // eslint-disable-line @typescript-eslint/no-explicit-any
+    expect(appEntry.binary).toBe(false);
+    const iconEntry = list.body.files.find((f: any) => f.path === "assets/icon.png"); // eslint-disable-line @typescript-eslint/no-explicit-any
+    expect(iconEntry.binary).toBe(true);
+
+    // Fetching one real file's content on demand — the actual React Native source, not a diff.
+    const content = await jsonRequest(
+      `/api/v1/releases/${created.body.release.id}/project-files/content?path=${encodeURIComponent("components/Header.tsx")}`,
+      { token: ctx.token },
+    );
+    expect(content.status).toBe(200);
+    expect(content.body.content).toBe("export function Header() {}\n");
+
+    // A binary file has no text content to serve.
+    const binaryContent = await jsonRequest(
+      `/api/v1/releases/${created.body.release.id}/project-files/content?path=${encodeURIComponent("assets/icon.png")}`,
+      { token: ctx.token },
+    );
+    expect(binaryContent.status).toBe(400);
+  });
+
+  it("project files unavailable when no commit was captured for the release", async () => {
+    const release = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("project-files-no-commit"),
+    });
+
+    const result = await jsonRequest(`/api/v1/releases/${release.body.release.id}/project-files`, { token: ctx.token });
+    expect(result.status).toBe(200);
+    expect(result.body.available).toBe(false);
+    expect(result.body.reason).toMatch(/git checkout/i);
+  });
+
   it("?compareTo lets a release diff against ANY release of the same app, not just the auto-picked one", async () => {
     const staging = await jsonRequest(`/api/v1/channels/${ctx.stagingChannelId}/releases`, {
       method: "POST",

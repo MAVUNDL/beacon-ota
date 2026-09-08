@@ -487,4 +487,69 @@ export function registerReleasesCommands(program: Command): void {
       });
       console.log();
     });
+
+  // -----------------------------------------------------------------------------------------
+  // The whole project at a release's commit, browsable — GitHub's "Code" tab, not its diff view.
+  // Same capture mechanism as `source`/`diff`: a real local git read at deploy time, no hosted git
+  // provider API. See packages/server/src/lib/... — actually stored via a deterministic storage
+  // key, not a DB column; see releases.ts's projectFilesStorageKey.
+  // -----------------------------------------------------------------------------------------
+  interface ProjectFileEntry {
+    path: string;
+    size: number;
+    binary: boolean;
+  }
+  interface ProjectFilesResponse {
+    available: boolean;
+    reason?: string;
+    commitSha?: string;
+    files?: ProjectFileEntry[];
+  }
+
+  releases
+    .command("tree")
+    .description("List every file in a release's captured project snapshot (GET /releases/:id/project-files)")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: ReleaseSelectorOpts) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      const result = await client.get<ProjectFilesResponse>(`/releases/${release.id}/project-files`);
+
+      if (!result.available) {
+        console.log(pc.dim(result.reason ?? "No project snapshot available for this release."));
+        return;
+      }
+
+      console.log(pc.bold(`Release #${release.label}`) + pc.dim(` — commit ${result.commitSha!.slice(0, 7)}`));
+      console.log(pc.dim(`${result.files!.length} file${result.files!.length === 1 ? "" : "s"}`));
+      console.log();
+      for (const file of result.files!) {
+        const size = pc.dim(`(${formatBytes(file.size)})`);
+        console.log(file.binary ? `${pc.dim(file.path)} ${size} ${pc.dim("binary")}` : `${file.path} ${size}`);
+      }
+    });
+
+  releases
+    .command("cat")
+    .description("Print one file's content from a release's captured project snapshot (GET /releases/:id/project-files/content)")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .requiredOption("--path <path>", "File path within the project, exactly as shown by `beacon releases tree`")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: ReleaseSelectorOpts & { path: string }) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      try {
+        const result = await client.get<{ path: string; size: number; content: string }>(
+          `/releases/${release.id}/project-files/content`,
+          { path: opts.path },
+        );
+        process.stdout.write(result.content);
+        if (!result.content.endsWith("\n")) console.log();
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
+      }
+    });
 }

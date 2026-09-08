@@ -94,6 +94,11 @@ releaseRoutes.get("/apps/:appId/releases", async (c) => {
 // lockstep with the CLI's own client-side cap (packages/cli/src/commands/deploy.ts).
 const MAX_SOURCE_PATCH_BYTES = 1024 * 1024;
 
+// 4 MB — the CLI caps the raw text at 3 MB (deploy.ts's MAX_PROJECT_FILES_BYTES) before
+// JSON-encoding it; JSON's quoting/escaping overhead can inflate that somewhat, so this stays a
+// little above the client's own cap rather than rejecting a legitimately-capped payload.
+const MAX_PROJECT_FILES_JSON_BYTES = 4 * 1024 * 1024;
+
 const CreateReleaseSchema = z.object({
   targetAppVersion: z.string().default("*"),
   isMandatory: z
@@ -110,6 +115,10 @@ const CreateReleaseSchema = z.object({
   // won't have them.
   commitSha: z.string().trim().min(1).max(64).optional(),
   sourcePatch: z.string().max(MAX_SOURCE_PATCH_BYTES).optional(),
+  // The whole project at this commit, not just what changed — see projectFilesStorageKey's doc
+  // comment below. JSON-encoded array of {path, size, binary, content}, built client-side by
+  // `beacon deploy` (packages/cli/src/commands/deploy.ts's computeProjectFilesSnapshot).
+  projectFiles: z.string().max(MAX_PROJECT_FILES_JSON_BYTES).optional(),
 });
 
 releaseRoutes.post("/channels/:channelId/releases", async (c) => {
@@ -124,7 +133,7 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
 
   const parsed = CreateReleaseSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
-  const { targetAppVersion, isMandatory, rolloutPercentage, description, commitSha, sourcePatch } = parsed.data;
+  const { targetAppVersion, isMandatory, rolloutPercentage, description, commitSha, sourcePatch, projectFiles } = parsed.data;
 
   if (!isValidRange(targetAppVersion)) {
     return c.json({ error: `Invalid semver range: ${targetAppVersion}` }, 400);
@@ -146,6 +155,22 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
 
   const bundleKey = `${owned.app.id}/${owned.channel.id}/${nextLabel}/bundle.js`;
   const { url: bundleUrl } = await storage.upload(bundleKey, newBundle, "application/javascript");
+
+  // The whole project snapshot, if the CLI captured one — stored the same way the bundle is
+  // (deterministic key, not a DB column) since `GET /releases/:id/project-files` can always just
+  // reconstruct the key rather than needing a stored URL. A storage hiccup here must never fail
+  // the deploy itself; "Project Files" just won't be available for this one release.
+  if (projectFiles) {
+    try {
+      await storage.upload(
+        projectFilesStorageKey(owned.app.id, owned.channel.id, nextLabel),
+        Buffer.from(projectFiles, "utf-8"),
+        "application/json",
+      );
+    } catch {
+      // Swallowed — see comment above.
+    }
+  }
 
   // Patch updates: diff against the immediately preceding release's bundle so devices already on
   // that release can download a small patch instead of the full bundle (see @beacon/core/delta.ts).
@@ -418,6 +443,82 @@ releaseRoutes.get("/releases/:releaseId/source-diff", async (c) => {
     comparedToLabel: comparedTo?.label ?? null,
     ...result,
   });
+});
+
+// The whole project at this release's commit, browsable — GitHub's "Code" tab, not its diff view.
+// Genuinely different from "Source" above: that shows what changed; this shows everything,
+// changed or not. Same capture mechanism (a real local git read at deploy time, no hosted git
+// provider API — see deploy.ts's computeProjectFilesSnapshot), same storage convention as the
+// bundle itself (a deterministic key, not a DB column, so nothing needs to migrate to add this).
+interface StoredProjectFile {
+  path: string;
+  size: number;
+  binary: boolean;
+  content: string | null;
+}
+
+function projectFilesStorageKey(appId: string, channelId: string, label: number): string {
+  return `${appId}/${channelId}/${label}/project-files.json`;
+}
+
+async function loadProjectFilesSnapshot(appId: string, channelId: string, label: number): Promise<StoredProjectFile[] | null> {
+  try {
+    const buf = await storage.download(projectFilesStorageKey(appId, channelId, label));
+    return JSON.parse(buf.toString("utf-8")) as StoredProjectFile[];
+  } catch {
+    return null;
+  }
+}
+
+releaseRoutes.get("/releases/:releaseId/project-files", async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  if (!owned.release.commitSha) {
+    return c.json({
+      available: false,
+      reason:
+        "This release wasn't deployed from a git checkout with a known commit — `beacon deploy` " +
+        "captures this automatically when run inside a git repository.",
+    });
+  }
+
+  const files = await loadProjectFilesSnapshot(owned.app.id, owned.channel.id, owned.release.label);
+  if (!files) {
+    return c.json({
+      available: false,
+      reason:
+        "No project snapshot was captured for this release — this can happen if the checkout was " +
+        "too large to attach (over 3 MB of tracked text), or if this release predates this feature.",
+    });
+  }
+
+  // Content is intentionally omitted here — the tree can be sizeable, and most of it won't be
+  // looked at. GET .../project-files/content?path=... fetches one file's content on demand.
+  return c.json({
+    available: true,
+    commitSha: owned.release.commitSha,
+    files: files.map(({ path, size, binary }) => ({ path, size, binary })),
+  });
+});
+
+releaseRoutes.get("/releases/:releaseId/project-files/content", async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  const path = c.req.query("path");
+  if (!path) return c.json({ error: "Missing ?path=" }, 400);
+
+  const files = await loadProjectFilesSnapshot(owned.app.id, owned.channel.id, owned.release.label);
+  if (!files) return c.json({ error: "No project snapshot available for this release" }, 404);
+
+  const file = files.find((f) => f.path === path);
+  if (!file) return c.json({ error: "File not found in this release's snapshot" }, 404);
+  if (file.binary || file.content === null) {
+    return c.json({ error: "This file is binary — no text content to show" }, 400);
+  }
+
+  return c.json({ path: file.path, size: file.size, content: file.content });
 });
 
 // ---------------------------------------------------------------------------
