@@ -56,31 +56,41 @@ function DiffRow({ line, rowKey }: { line: DiffLine; rowKey: number }) {
  * "Files" tab (`bundle-files-view.tsx`) — same rendering, just a different slice of hunks.
  */
 export function DiffHunksTable({ hunks, maxHeight = "36rem" }: { hunks: DiffHunk[]; maxHeight?: string }) {
+  const totalLines = hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
+
   return (
-    <div className="overflow-auto rounded-md border" style={{ maxHeight }}>
-      <table className="w-full border-collapse font-mono text-xs leading-relaxed">
-        <tbody>
-          {hunks.map((hunk, hi) => (
-            <React.Fragment key={hi}>
-              {hi > 0 && (
+    <div>
+      <div className="scrollbar-visible overflow-auto rounded-t-md border" style={{ maxHeight }}>
+        <table className="w-full border-collapse font-mono text-xs leading-relaxed">
+          <tbody>
+            {hunks.map((hunk, hi) => (
+              <React.Fragment key={hi}>
+                {hi > 0 && (
+                  <tr>
+                    <td colSpan={4} className="bg-muted/50 text-muted-foreground border-y px-3 py-1 select-none">
+                      ⋯
+                    </td>
+                  </tr>
+                )}
                 <tr>
-                  <td colSpan={4} className="bg-muted/50 text-muted-foreground border-y px-3 py-1 select-none">
-                    ⋯
+                  <td colSpan={4} className="bg-muted/30 text-muted-foreground border-y px-3 py-1 select-none">
+                    @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
                   </td>
                 </tr>
-              )}
-              <tr>
-                <td colSpan={4} className="bg-muted/30 text-muted-foreground border-y px-3 py-1 select-none">
-                  @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
-                </td>
-              </tr>
-              {hunk.lines.map((line, li) => (
-                <DiffRow key={li} line={line} rowKey={li} />
-              ))}
-            </React.Fragment>
-          ))}
-        </tbody>
-      </table>
+                {hunk.lines.map((line, li) => (
+                  <DiffRow key={li} line={line} rowKey={li} />
+                ))}
+              </React.Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {/* Explicit, always-visible proof this is the whole diff, not a truncated preview — the
+          scroll box above it can otherwise look like it simply stopped rather than continues. */}
+      <div className="text-muted-foreground border-x border-b rounded-b-md px-3 py-1 text-right text-[11px]">
+        {totalLines.toLocaleString()} {totalLines === 1 ? "line" : "lines"} total
+        {hunks.length > 1 ? ` across ${hunks.length} hunks` : ""} — scroll within the box to see all of it
+      </div>
     </div>
   );
 }

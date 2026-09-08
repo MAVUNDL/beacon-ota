@@ -137,4 +137,23 @@
   .scrollbar-thin::-webkit-scrollbar-thumb {
     @apply bg-border rounded-full;
   }
+
+  /* `.scrollbar-thin`'s `bg-border` thumb (10% white) is nearly invisible against a dark
+     background — fine for a subtle scroll hint elsewhere, but a diff panel that LOOKS cut off
+     with no visible way to scroll reads as "the rest of the file wasn't loaded" even when it
+     was. This variant trades subtlety for being unmistakably a scrollable box. */
+  .scrollbar-visible {
+    scrollbar-width: thin;
+    scrollbar-color: var(--muted-foreground) transparent;
+  }
+  .scrollbar-visible::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .scrollbar-visible::-webkit-scrollbar-thumb {
+    @apply bg-muted-foreground/50 hover:bg-muted-foreground/70 rounded-full border-2 border-transparent bg-clip-padding;
+  }
+  .scrollbar-visible::-webkit-scrollbar-track {
+    @apply bg-muted/20;
+  }
 }
