@@ -138,11 +138,13 @@ function tryBeautify(text: string): { text: string; beautified: boolean } {
   }
 }
 
-/** Turns one `structuredPatch` hunk's raw unified-diff lines (each prefixed ' '/'+'/'-') into
- *  `BundleDiffLine`s with real old/new line numbers, pairing up 1:1 replace blocks (a run of
- *  removals immediately followed by a run of additions) for GitHub-style word-level highlighting
- *  within the pair. Unpaired adds/removes (block-size mismatches) fall back to whole-line highlight. */
-function buildHunkLines(rawLines: string[], oldStart: number, newStart: number): BundleDiffLine[] {
+/** Turns one unified-diff hunk's raw lines (each prefixed ' '/'+'/'-') into `BundleDiffLine`s with
+ *  real old/new line numbers, pairing up 1:1 replace blocks (a run of removals immediately
+ *  followed by a run of additions) for GitHub-style word-level highlighting within the pair.
+ *  Unpaired adds/removes (block-size mismatches) fall back to whole-line highlight. Exported for
+ *  reuse by `sourceDiff.ts`, which feeds it hunks parsed out of a real `git diff` instead of
+ *  `structuredPatch`'s output — same raw-line shape either way. */
+export function buildHunkLines(rawLines: string[], oldStart: number, newStart: number): BundleDiffLine[] {
   const result: BundleDiffLine[] = [];
   let oldLineNo = oldStart;
   let newLineNo = newStart;
@@ -211,9 +213,17 @@ function buildHunkLines(rawLines: string[], oldStart: number, newStart: number):
       continue;
     }
 
-    // marker === "+" with no preceding "-" run (pure insertion).
-    result.push({ type: "add", oldLineNumber: null, newLineNumber: newLineNo, segments: [{ text: content, changed: true }] });
-    newLineNo++;
+    if (marker === "+") {
+      // Pure insertion (no preceding "-" run).
+      result.push({ type: "add", oldLineNumber: null, newLineNumber: newLineNo, segments: [{ text: content, changed: true }] });
+      newLineNo++;
+      i++;
+      continue;
+    }
+
+    // An unrecognized marker means the raw lines aren't a clean unified diff (e.g. a stray "\r"
+    // that line-ending normalization upstream missed) — skip it rather than silently mislabeling
+    // it as a real change, which would be worse than just dropping one malformed line.
     i++;
   }
 

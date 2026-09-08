@@ -398,4 +398,66 @@ export function registerReleasesCommands(program: Command): void {
       });
       console.log();
     });
+
+  // -----------------------------------------------------------------------------------------
+  // Real React Native source — App.tsx, components/*.tsx, actual file paths and actual
+  // human-authored code, not anything derived from the bundle. Only exists when `beacon deploy`
+  // ran inside a git checkout and the previous release's commit was still available locally to
+  // diff against — see packages/server/src/lib/sourceDiff.ts for the full rationale on why this
+  // is a local `git diff` captured at deploy time rather than a live call to a hosted git
+  // provider's API.
+  // -----------------------------------------------------------------------------------------
+  interface SourceDiffFile {
+    oldPath: string | null;
+    newPath: string | null;
+    status: "added" | "removed" | "modified" | "renamed";
+    binary: boolean;
+    stats: { linesAdded: number; linesRemoved: number };
+    hunks: DiffHunk[];
+  }
+  interface SourceDiffResponse {
+    comparedToLabel: number | null;
+    available: boolean;
+    reason?: string;
+    commitSha?: string;
+    files?: SourceDiffFile[];
+  }
+
+  releases
+    .command("source")
+    .description('Show the real source diff for a release — actual files, actual code, not the bundle (GET /releases/:id/source-diff)')
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: ReleaseSelectorOpts) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      const diff = await client.get<SourceDiffResponse>(`/releases/${release.id}/source-diff`);
+
+      if (!diff.available) {
+        console.log(pc.dim(diff.reason ?? "No source diff available for this release."));
+        return;
+      }
+
+      console.log(
+        pc.bold(`Release #${release.label}`) +
+          (diff.comparedToLabel != null ? pc.dim(` vs #${diff.comparedToLabel}`) : "") +
+          pc.dim(` — commit ${diff.commitSha!.slice(0, 7)}`),
+      );
+      console.log(pc.dim(`${diff.files!.length} file${diff.files!.length === 1 ? "" : "s"} changed`));
+      console.log();
+
+      const statusColor = { added: pc.green, removed: pc.red, modified: pc.yellow, renamed: pc.cyan } as const;
+      diff.files!.forEach((file, i) => {
+        if (i > 0) console.log();
+        const path = file.status === "renamed" ? `${file.oldPath} → ${file.newPath}` : (file.newPath ?? file.oldPath);
+        const status = statusColor[file.status](file.status.toUpperCase());
+        console.log(
+          pc.bold(path) + ` ${status} ` + pc.green(`+${file.stats.linesAdded}`) + " " + pc.red(`-${file.stats.linesRemoved}`),
+        );
+        if (file.binary) console.log(pc.dim("  binary file, no text diff to show"));
+        else renderHunks(file.hunks);
+      });
+      console.log();
+    });
 }

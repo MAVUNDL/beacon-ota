@@ -238,6 +238,27 @@ that looks likely and surfaces a warning instead of presenting renumbering noise
 Full narrative in `packages/sdk-react-native/README.md`'s ""Files changed" — the same diff, per
 file" section.
 
+The user's very next request cut straight through the module-id workaround: they didn't want the
+closest available proxy for a file, they wanted the actual file — `App.tsx`, real code, the way
+GitHub shows a pull request. That's genuinely not recoverable from the bundle at all (Metro throws
+the paths away before the bundle ever leaves the build), so a new "Source" tab (CLI: `beacon
+releases source`) gets it from the only place it still exists: the machine that ran `beacon
+deploy`. The CLI now best-effort captures `git rev-parse HEAD` and, when the previous release's
+commit is still available locally, a real `git diff` — uploaded alongside the bundle, never
+computed or guessed server-side. Deliberately **not** a live call to a hosted git provider's API:
+that would mean this self-hosted server storing a token to your git host and reaching out to it on
+every page load, which is exactly the kind of thing this project's own "nothing calls home"
+positioning argues against — a local diff captured once at deploy time needs no token and works
+with any git host, or none. Verified live end to end on a real two-commit git repository built for
+this pass: `beacon deploy` from that checkout captured the commit and diff with no flags needed,
+and both the CLI and the dashboard's new "Source" tab rendered the real file list — `App.tsx`
+Modified `+2 -2`, a brand-new `components/Header.tsx` Added `+10 -0` — real TSX, real indentation,
+real imports, the same banner-color/text edit highlighted at the word level. Honest limitation
+stated up front: this needs the previous commit reachable locally, which a shallow CI clone
+(`actions/checkout`'s depth-1 default) commonly won't have — `computeSourceDiff` says so plainly
+rather than silently showing nothing. Full narrative in `packages/sdk-react-native/README.md`'s
+"Real source diff — the actual React Native code, not the bundle" section.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via

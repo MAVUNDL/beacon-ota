@@ -130,6 +130,9 @@ export const ReleaseSchema = z.object({
   rampToPercentage: z.number().int().min(0).max(100).nullable(),
   rampDurationMs: z.number().int().positive().nullable(),
   rampStartedAt: z.coerce.date().nullable(),
+  // Best-effort, captured client-side by `beacon deploy` from the git checkout it ran in — null
+  // whenever that wasn't a git repo. See packages/server/src/lib/sourceDiff.ts.
+  commitSha: z.string().nullable(),
   createdAt: z.coerce.date(),
   promotedAt: z.coerce.date().nullable(),
 });

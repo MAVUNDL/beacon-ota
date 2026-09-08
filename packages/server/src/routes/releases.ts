@@ -10,6 +10,7 @@ import { autoHealRollback, copyReleaseIntoChannel } from "../lib/releaseRecovery
 import { addToAllowlist, getAllowlistedDeviceIds, removeFromAllowlist } from "../lib/rolloutRules.js";
 import { notifyRollback } from "../lib/webhooks.js";
 import { computeBundleDiff, findComparisonRelease } from "../lib/bundleDiff.js";
+import { computeSourceDiff } from "../lib/sourceDiff.js";
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount patterns
 // ("/channels/*", "/releases/*") directly on the top-level app — see index.ts's comment for why
@@ -60,6 +61,11 @@ releaseRoutes.get("/channels/:channelId/releases", async (c) => {
   return c.json({ releases: rows.map(withAuthorName) });
 });
 
+// 512 KB is generous for a real OTA-sized change (a handful of files, tens to low hundreds of
+// lines) while bounding the worst case of an oversized local diff riding along on every future
+// fetch of this release — see sourceDiff.ts's doc comment for the full rationale.
+const MAX_SOURCE_PATCH_BYTES = 512 * 1024;
+
 const CreateReleaseSchema = z.object({
   targetAppVersion: z.string().default("*"),
   isMandatory: z
@@ -71,6 +77,11 @@ const CreateReleaseSchema = z.object({
     .optional()
     .transform((v) => (v ? Math.max(0, Math.min(100, Number(v))) : 10)),
   description: z.string().optional(),
+  // Real source, not the bundle — see sourceDiff.ts. Both best-effort and both optional: most
+  // releases (anything not deployed via a git checkout, or deployed before this existed) simply
+  // won't have them.
+  commitSha: z.string().trim().min(1).max(64).optional(),
+  sourcePatch: z.string().max(MAX_SOURCE_PATCH_BYTES).optional(),
 });
 
 releaseRoutes.post("/channels/:channelId/releases", async (c) => {
@@ -85,7 +96,7 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
 
   const parsed = CreateReleaseSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
-  const { targetAppVersion, isMandatory, rolloutPercentage, description } = parsed.data;
+  const { targetAppVersion, isMandatory, rolloutPercentage, description, commitSha, sourcePatch } = parsed.data;
 
   if (!isValidRange(targetAppVersion)) {
     return c.json({ error: `Invalid semver range: ${targetAppVersion}` }, 400);
@@ -150,6 +161,8 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
       rolloutPercentage,
       status: "active",
       description: description ?? null,
+      commitSha: commitSha ?? null,
+      sourcePatch: sourcePatch ?? null,
       createdByUserId: c.get("session").userId,
       promotedAt: rolloutPercentage > 0 ? new Date() : null,
     })
@@ -332,6 +345,25 @@ releaseRoutes.get("/releases/:releaseId/diff", async (c) => {
     releaseId: owned.release.id,
     comparedToReleaseId: comparedTo.id,
     comparedToLabel: comparedTo.label,
+    ...result,
+  });
+});
+
+// Real React Native source (App.tsx, components/*.tsx, ...), not the bundle — see
+// packages/server/src/lib/sourceDiff.ts for exactly what this is, how `beacon deploy` captures
+// it, and why it's not a live call to a hosted git provider's API. `comparedToLabel` here is
+// purely for the dashboard's "compared to release #N" label — the diff *content* comes entirely
+// from this release's own stored `sourcePatch`, captured once at deploy time, independent of
+// whatever `findComparisonRelease` would otherwise pick for the bundle diff above.
+releaseRoutes.get("/releases/:releaseId/source-diff", async (c) => {
+  const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
+  if (!owned) return c.json({ error: "Not found" }, 404);
+
+  const comparedTo = await findComparisonRelease(owned.release);
+  const result = computeSourceDiff(owned.release);
+  return c.json({
+    releaseId: owned.release.id,
+    comparedToLabel: comparedTo?.label ?? null,
     ...result,
   });
 });

@@ -29,6 +29,7 @@ import { PromoteReleaseDialog } from "@/components/promote-release-dialog";
 import { QaTestLab } from "@/components/qa-test-lab";
 import { ReleaseStatusBadge } from "@/components/release-status-badge";
 import { RolloutSlider } from "@/components/rollout-slider";
+import { SourceDiffView } from "@/components/source-diff-view";
 import { StatTile } from "@/components/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -237,6 +238,7 @@ export default function ReleaseDetailPage() {
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="changes">Changes</TabsTrigger>
           <TabsTrigger value="files">Files</TabsTrigger>
+          <TabsTrigger value="source">Source</TabsTrigger>
           <TabsTrigger value="qa">QA Test Lab</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="grid gap-4 lg:grid-cols-2">
@@ -270,6 +272,9 @@ export default function ReleaseDetailPage() {
         </TabsContent>
         <TabsContent value="files">
           <BundleFilesView releaseId={release.id} />
+        </TabsContent>
+        <TabsContent value="source">
+          <SourceDiffView releaseId={release.id} />
         </TabsContent>
         <TabsContent value="qa">
           <QaTestLab releaseId={release.id} />

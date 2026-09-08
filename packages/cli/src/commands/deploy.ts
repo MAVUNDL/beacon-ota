@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import ora from "ora";
@@ -16,7 +17,48 @@ interface DeployOpts {
   rollout: string;
   mandatory: boolean;
   description?: string;
+  commit?: string;
   apiUrl?: string;
+}
+
+// Keep in lockstep with the server's own cap (packages/server/src/routes/releases.ts's
+// MAX_SOURCE_PATCH_BYTES) — checking client-side too means a deploy never fails over this; an
+// oversized local diff is just silently not attached, and the bundle-based Files/Changes tabs
+// still work either way.
+const MAX_SOURCE_PATCH_BYTES = 512 * 1024;
+const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+/** Best-effort `git rev-parse HEAD` in the current working directory — null (not an error) for
+ *  anything that isn't a git checkout, since deploying without git history is entirely normal. */
+function detectCommitSha(): string | null {
+  try {
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: process.cwd(), stdio: ["ignore", "pipe", "ignore"] })
+      .toString()
+      .trim();
+    return GIT_SHA_RE.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Best-effort real source diff between two commits, straight from local git — no server, no
+ *  hosted git provider API involved. Returns null (not an error) whenever the previous commit
+ *  isn't available locally (a shallow CI clone commonly won't have it), the two commits are
+ *  identical, or the resulting patch is too large to attach — deploy proceeds regardless either
+ *  way; this is a bonus, never a requirement. */
+function computeLocalSourceDiff(fromSha: string, toSha: string): string | null {
+  if (fromSha === toSha) return null;
+  try {
+    const patch = execFileSync("git", ["diff", `${fromSha}..${toSha}`, "--"], {
+      cwd: process.cwd(),
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: MAX_SOURCE_PATCH_BYTES * 2,
+    }).toString("utf-8");
+    if (!patch.trim() || patch.length > MAX_SOURCE_PATCH_BYTES) return null;
+    return patch;
+  } catch {
+    return null; // previous commit not available locally, not a git repo, or git isn't installed
+  }
 }
 
 export function registerDeployCommand(program: Command): void {
@@ -33,6 +75,10 @@ export function registerDeployCommand(program: Command): void {
     .option("--rollout <percentage>", "Initial rollout percentage (0-100)", "10")
     .option("--mandatory", "Mark this release as mandatory", false)
     .option("--description <text>", "Release notes / description")
+    .option(
+      "--commit <sha>",
+      "Git commit this release was built from (defaults to `git rev-parse HEAD` in the current directory, best-effort)",
+    )
     .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
     .action(async (opts: DeployOpts) => {
       const { client, resolved } = buildClient({ apiUrl: opts.apiUrl, app: opts.app, channel: opts.channel });
@@ -49,6 +95,20 @@ export function registerDeployCommand(program: Command): void {
       const app = await resolveApp(client, resolved.appSlug);
       const channel = await resolveChannel(client, app.id, resolved.defaultChannel);
 
+      // Real source, not the bundle: best-effort, entirely local (no hosted git provider API, no
+      // token) — see packages/server/src/lib/sourceDiff.ts for the full rationale. Diffed against
+      // whatever commit the channel's current top release recorded, so the dashboard's "Source"
+      // tab can show real file-by-file changes alongside the bundle diff.
+      const commitSha = opts.commit ?? detectCommitSha();
+      let sourcePatch: string | null = null;
+      if (commitSha) {
+        const { releases: topReleases } = await client.get<{ releases: Release[] }>(`/channels/${channel.id}/releases`, {
+          limit: 1,
+        });
+        const previousCommitSha = topReleases[0]?.commitSha ?? null;
+        if (previousCommitSha) sourcePatch = computeLocalSourceDiff(previousCommitSha, commitSha);
+      }
+
       const fileName = basename(opts.bundle);
       spinner.text = `Uploading ${fileName} to ${app.slug}/${channel.name}`;
 
@@ -59,11 +119,22 @@ export function registerDeployCommand(program: Command): void {
       form.append("rolloutPercentage", String(rolloutNum));
       if (opts.mandatory) form.append("isMandatory", "true");
       if (opts.description) form.append("description", opts.description);
+      if (commitSha) form.append("commitSha", commitSha);
+      if (sourcePatch) form.append("sourcePatch", sourcePatch);
 
       try {
         const { release } = await client.postForm<{ release: Release }>(`/channels/${channel.id}/releases`, form);
         spinner.succeed(`Deployed release #${release.label} to ${app.slug}/${channel.name}`);
         printReleaseSummary(release);
+        if (commitSha) {
+          console.log(
+            pc.dim(
+              sourcePatch
+                ? `Captured a real source diff from commit ${commitSha.slice(0, 7)} — see the dashboard's "Source" tab or \`beacon releases source\`.`
+                : `Recorded commit ${commitSha.slice(0, 7)} (no source diff attached — no previous commit to compare against, or it wasn't available locally).`,
+            ),
+          );
+        }
       } catch (err) {
         spinner.fail("Deploy failed");
         fail(err instanceof Error ? err.message : String(err));

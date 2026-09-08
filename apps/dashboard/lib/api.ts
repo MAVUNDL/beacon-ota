@@ -292,6 +292,26 @@ export const api = {
         }[] | null;
         filesNote?: string;
       }>(`/releases/${releaseId}/diff`),
+    // Real React Native source — actual file paths, actual human-authored code — captured
+    // client-side by `beacon deploy` as a real `git diff` at deploy time (never derived from the
+    // bundle, which never contains it). Only available for releases deployed from a git checkout
+    // whose previous commit was still available locally. See packages/server/src/lib/sourceDiff.ts.
+    sourceDiff: (releaseId: string) =>
+      request<{
+        releaseId: string;
+        comparedToLabel: number | null;
+        available: boolean;
+        reason?: string;
+        commitSha?: string;
+        files?: {
+          oldPath: string | null;
+          newPath: string | null;
+          status: "added" | "removed" | "modified" | "renamed";
+          binary: boolean;
+          stats: { linesAdded: number; linesRemoved: number };
+          hunks: DiffHunkDto[];
+        }[];
+      }>(`/releases/${releaseId}/source-diff`),
     analytics: (releaseId: string) =>
       request<{
         releaseId: string;

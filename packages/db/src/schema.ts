@@ -178,6 +178,16 @@ export const releases = pgTable(
     rampToPercentage: integer("ramp_to_percentage"),
     rampDurationMs: integer("ramp_duration_ms"),
     rampStartedAt: timestamp("ramp_started_at", { withTimezone: true }),
+    // Real source, not the bundle: best-effort, captured client-side by `beacon deploy` from the
+    // git checkout it was run in (never derived or guessed server-side — the server never sees
+    // source, only the built bundle). `commitSha` is set whenever deploy ran inside any git repo;
+    // `sourcePatch` (a real `git diff <previous release's commit>..HEAD` unified diff, size-capped
+    // client-side — see packages/cli/src/commands/deploy.ts) additionally requires that previous
+    // commit to still be available locally, which a shallow CI clone may not have. See
+    // packages/server/src/lib/sourceDiff.ts for how this becomes the dashboard's "Source" tab /
+    // `beacon releases source`.
+    commitSha: text("commit_sha"),
+    sourcePatch: text("source_patch"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     promotedAt: timestamp("promoted_at", { withTimezone: true }),
   },

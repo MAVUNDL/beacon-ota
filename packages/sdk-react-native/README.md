@@ -784,6 +784,56 @@ in both the CLI and the dashboard when it fires. For the common OTA case — a s
 tweak, no new dependencies — module ids stay put and the file list is exactly the files that
 changed, as demonstrated above.
 
+### Real source diff — the actual React Native code, not the bundle
+
+Direct user feedback on "Files changed": useful, but `Module #516` isn't what anyone actually
+wants to look at — the ask was to see the *real* code, `App.tsx`, `components/*.tsx`, the way
+GitHub shows a pull request's changed files. Nothing about the bundle can answer that; Metro never
+retains original file paths in a release build (see `splitBundleIntoModules`'s doc comment above),
+so there is no amount of cleverness applied to the bundle itself that recovers them.
+
+The only place real source still exists is the machine that ran `beacon deploy` — so that's where
+this computes the diff. `beacon deploy` best-effort runs `git rev-parse HEAD` in the directory it's
+invoked from, fetches the channel's previous release's recorded commit, and — if that commit is
+still available locally — runs a real `git diff <previous>..<current>` and uploads the resulting
+unified diff text alongside the bundle (`packages/cli/src/commands/deploy.ts`). Nothing server-side
+ever computes, guesses, or reconstructs this; the server only ever stores and re-serves exactly
+the text the CLI already produced.
+
+**Deliberately not a live call to a hosted git provider's API.** The obvious alternative —
+call GitHub's/GitLab's compare API for a real diff — was considered and rejected: it would mean a
+self-hosted Beacon server storing a personal access token to your git host and reaching out to it
+on every page load, a real regression against this project's own "self-hosted, nothing calls home"
+positioning (see the root README's feature table). A local `git diff`, computed once at deploy
+time by the same machine that already has the real source checked out, needs no token, no
+outbound call, and works identically whether the repo lives on GitHub, GitLab, a self-hosted
+Gitea, or nowhere at all.
+
+`packages/server/src/lib/sourceDiff.ts`'s `parseGitUnifiedDiff` turns that stored text back into
+the same hunk/line/segment shape `bundleDiff.ts` already renders — real file paths (`old`/`new`,
+handling added/removed/renamed/modified), real hunk headers, real line numbers, word-level
+highlighting within changed lines — so the dashboard's new "Source" tab and `beacon releases
+source` share the exact same rendering component as "Changes"/"Files". No beautify step here,
+unlike the bundle diffs: this is already real, human-authored, properly indented source, so
+running a JS-only formatter over genuine TSX would be pointless at best.
+
+**Verified live, end to end, on a real two-commit git repository** created for this pass:
+initial commit with `App.tsx`/`styles.ts`; second commit adding a brand-new `components/Header.tsx`
+and changing the same banner color/text used throughout this session's other diff proofs
+(`#0d9488` → `#ea580c`, `"VERSION 15 (GOOD)"` → `"VERSION RAMP TEST"`). `beacon deploy` from that
+checkout captured the commit and the diff automatically, no flags needed; `beacon releases source`
+and the dashboard's "Source" tab both rendered the real file list — `App.tsx` **Modified** `+2 -2`,
+`components/Header.tsx` **Added** `+10 -0` — with real TSX source, real indentation, real import
+statements, and the exact same two edits highlighted at the word level. This is a genuinely
+different artifact from every other diff view in this project: the *only* one that shows what a
+person actually typed.
+
+**Honest limitation, stated up front**: this only exists when `beacon deploy` runs inside a real
+git checkout *and* the previous release's commit is still reachable locally — a shallow CI clone
+(`actions/checkout` defaults to depth 1) commonly won't have it. `computeSourceDiff` reports this
+plainly (`available: false` with a specific reason) rather than showing nothing unexplained; fixing
+it in CI is a one-line `fetch-depth: 0` (or a large-enough depth) in the checkout step.
+
 ## Configurable crash-rate threshold, webhook notifications, and scheduled rollout ramp
 
 Three more gaps closed in the same pass, all server-side (`packages/db/src/schema.ts` gained

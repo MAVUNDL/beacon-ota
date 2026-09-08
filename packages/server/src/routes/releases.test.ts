@@ -600,6 +600,103 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(addedChanged).toContain("goodbye");
   });
 
+  it("shows a real per-file source diff — real paths, added and modified files — from a git-diff-shaped patch captured at deploy time", async () => {
+    // Shaped exactly like real `git diff` output: a modified file (App.tsx) and a brand-new file
+    // (components/Header.tsx), the same as `beacon deploy` would capture and upload as-is.
+    const sourcePatch = [
+      "diff --git a/App.tsx b/App.tsx",
+      "index 1111111..2222222 100644",
+      "--- a/App.tsx",
+      "+++ b/App.tsx",
+      "@@ -10,7 +10,7 @@ export default function App() {",
+      "   return (",
+      "     <View style={styles.banner}>",
+      "-      <Text>Hello World</Text>",
+      "+      <Text>Goodbye World</Text>",
+      "     </View>",
+      "   );",
+      " }",
+      "diff --git a/components/Header.tsx b/components/Header.tsx",
+      "new file mode 100644",
+      "index 0000000..3333333",
+      "--- /dev/null",
+      "+++ b/components/Header.tsx",
+      "@@ -0,0 +1,3 @@",
+      "+export function Header() {",
+      "+  return null;",
+      "+}",
+      "",
+    ].join("\n");
+
+    const before = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: (() => {
+        const form = releaseBundle("source-before");
+        form.append("commitSha", "aaaa000");
+        return form;
+      })(),
+    });
+    const after = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: (() => {
+        const form = releaseBundle("source-after");
+        form.append("commitSha", "bbbb111");
+        form.append("sourcePatch", sourcePatch);
+        return form;
+      })(),
+    });
+
+    const diff = await jsonRequest(`/api/v1/releases/${after.body.release.id}/source-diff`, { token: ctx.token });
+    expect(diff.status).toBe(200);
+    expect(diff.body.available).toBe(true);
+    expect(diff.body.commitSha).toBe("bbbb111");
+    expect(diff.body.comparedToLabel).toBe(before.body.release.label);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const files: any[] = diff.body.files;
+    expect(files).toHaveLength(2);
+
+    const appFile = files.find((f) => f.newPath === "App.tsx");
+    expect(appFile).toBeTruthy();
+    expect(appFile.oldPath).toBe("App.tsx");
+    expect(appFile.status).toBe("modified");
+    expect(appFile.stats.linesAdded).toBe(1);
+    expect(appFile.stats.linesRemoved).toBe(1);
+    const appLines = appFile.hunks.flatMap((h: any) => h.lines);
+    const removed = appLines.find((l: any) => l.type === "remove");
+    const added = appLines.find((l: any) => l.type === "add");
+    expect(removed.oldLineNumber).toBe(12);
+    expect(added.newLineNumber).toBe(12);
+    const removedChanged = removed.segments.filter((s: any) => s.changed).map((s: any) => s.text).join("");
+    const addedChanged = added.segments.filter((s: any) => s.changed).map((s: any) => s.text).join("");
+    // Real source, real word-level precision: only "Hello"/"Goodbye" actually changed within the
+    // line — "World" and the surrounding JSX are shared and correctly stay out of the highlight.
+    expect(removedChanged).toContain("Hello");
+    expect(addedChanged).toContain("Goodbye");
+
+    const headerFile = files.find((f) => f.newPath === "components/Header.tsx");
+    expect(headerFile).toBeTruthy();
+    expect(headerFile.oldPath).toBeNull(); // a genuinely new file has no "old" path
+    expect(headerFile.status).toBe("added");
+    expect(headerFile.stats.linesAdded).toBe(3);
+    expect(headerFile.stats.linesRemoved).toBe(0);
+  });
+
+  it("source diff is unavailable when no commit was captured for the release", async () => {
+    const release = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: releaseBundle("no-commit-captured"),
+    });
+
+    const diff = await jsonRequest(`/api/v1/releases/${release.body.release.id}/source-diff`, { token: ctx.token });
+    expect(diff.status).toBe(200);
+    expect(diff.body.available).toBe(false);
+    expect(diff.body.reason).toMatch(/git checkout/i);
+  });
+
   it("diff is unavailable for the first release in a channel — nothing to compare against", async () => {
     const createApp = await jsonRequest("/api/v1/apps", {
       method: "POST",
