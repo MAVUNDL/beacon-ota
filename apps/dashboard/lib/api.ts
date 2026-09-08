@@ -254,7 +254,9 @@ export const api = {
     },
     // Human-readable text diff between a release and the one it's compared against — genuinely
     // different from the compressed binary patch a device downloads (that answers "how many
-    // bytes"; this answers "what code"). See packages/server/src/lib/bundleDiff.ts.
+    // bytes"; this answers "what code"). GitHub-style: beautified source, line-based hunks with
+    // real line numbers, word-level highlight within changed lines. See
+    // packages/server/src/lib/bundleDiff.ts.
     diff: (releaseId: string) =>
       request<{
         releaseId: string;
@@ -262,8 +264,20 @@ export const api = {
         comparedToLabel: number | null;
         available: boolean;
         reason?: string;
-        stats?: { charsAdded: number; charsRemoved: number };
-        hunks?: { type: "add" | "remove" | "context"; value: string }[];
+        beautified?: boolean;
+        stats?: { linesAdded: number; linesRemoved: number };
+        hunks?: {
+          oldStart: number;
+          oldLines: number;
+          newStart: number;
+          newLines: number;
+          lines: {
+            type: "add" | "remove" | "context";
+            oldLineNumber: number | null;
+            newLineNumber: number | null;
+            segments: { text: string; changed: boolean }[];
+          }[];
+        }[];
       }>(`/releases/${releaseId}/diff`),
     analytics: (releaseId: string) =>
       request<{

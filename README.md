@@ -210,15 +210,19 @@ An eighth pass answered the literal question "what exactly did we change": a new
 (dashboard) / `beacon releases diff` (CLI) computes a real, human-readable text diff between a
 release's bundle and the one it's compared against — genuinely different from the existing
 `diffUrl`, which is a compressed binary patch meant for a device to apply, not for a person to
-read. Word-level, not line-level (a real minified Metro bundle collapses to a handful of very long
-lines, so line diffing would just say "everything changed"), and reaching for a small trusted
-dependency (`diff`) rather than hand-rolling a Myers-diff implementation — this is an inspection
-tool, not the product's core differentiator the way the binary patch codec is. Verified live on
-two real, independently-minified ~1 MB Metro bundles from this session's own demo app: the diff
-correctly isolated the *exact* real change — a banner color (`#0d9488` → `#ea580c`) and a banner
-string (`"VERSION 15 (GOOD)"` → `"VERSION RAMP TEST"`) — highlighted in red/green inline within
-roughly 890,000 characters of correctly-identified unchanged surrounding code, confirmed both via
-the CLI's colorized terminal output and the dashboard's new tab in a real browser.
+read. The first cut word-diffed the raw minified bundle text directly and, per real user feedback
+after shipping it, was unusable — technically precise, but unindented single-line minified JS
+word-diffed into unreadable gibberish with no line structure to anchor on. The fix: both bundles
+are beautified (`js-beautify`, purely cosmetic — never touches what's stored or shipped) before
+diffing, and the diff itself is now a genuine **GitHub-style line diff** (`diff`'s
+`structuredPatch` — real hunks with line numbers and a few lines of context, the same algorithm
+behind `git diff`) with word-level highlighting inside each changed line, matching exactly how
+GitHub's own diff view reads. Verified live on two real, independently-minified ~1 MB Metro
+bundles from this session's own demo app, via both the CLI and the dashboard, after the rework:
+the diff now renders with real line numbers either side, `@@ -37091,7 +37091,7 @@`-style hunk
+headers, and correctly isolates the *exact* real change — a banner color (`#0d9488` → `#ea580c`)
+and a banner string (`"VERSION 15 (GOOD)"` → `"VERSION RAMP TEST"`) — as the highlighted words
+within their line, indistinguishable in shape from a diff of readable source.
 
 ## Honest limitations
 

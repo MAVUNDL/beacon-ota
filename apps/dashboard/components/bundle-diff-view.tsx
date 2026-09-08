@@ -6,36 +6,65 @@ import { api } from "@/lib/api";
 import { useApiQuery } from "@/lib/use-api-query";
 import { Skeleton } from "@/components/ui/skeleton";
 
-const MAX_CONTEXT_CHARS = 400;
+type DiffSegment = { text: string; changed: boolean };
+type DiffLine = {
+  type: "add" | "remove" | "context";
+  oldLineNumber: number | null;
+  newLineNumber: number | null;
+  segments: DiffSegment[];
+};
+type DiffHunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: DiffLine[] };
 
-/**
- * Long unchanged runs (a real minified bundle can be almost entirely "context" around one small
- * real change — see the SDK README's live example: two ~1 MB Metro bundles, one banner color and
- * one string literal changed, everything else unchanged) are collapsed with a count, the same way
- * `beacon releases diff`'s terminal output does — showing all ~900,000 unchanged characters inline
- * would make the page unusable, not more informative.
- */
-function renderContext(value: string, key: number): React.ReactNode {
-  if (value.length <= MAX_CONTEXT_CHARS) return value;
-  const half = Math.floor(MAX_CONTEXT_CHARS / 2);
+function rowClasses(type: DiffLine["type"]): string {
+  if (type === "add") return "bg-emerald-500/10";
+  if (type === "remove") return "bg-red-500/10";
+  return "";
+}
+
+function gutterClasses(type: DiffLine["type"]): string {
+  if (type === "add") return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400";
+  if (type === "remove") return "bg-red-500/15 text-red-700 dark:text-red-400";
+  return "text-muted-foreground/50";
+}
+
+function DiffRow({ line, rowKey }: { line: DiffLine; rowKey: number }) {
+  const marker = line.type === "add" ? "+" : line.type === "remove" ? "-" : " ";
   return (
-    <React.Fragment key={key}>
-      {value.slice(0, half)}
-      <span className="text-muted-foreground/70 not-italic">
-        {" "}
-        …[{(value.length - MAX_CONTEXT_CHARS).toLocaleString()} chars unchanged]…{" "}
-      </span>
-      {value.slice(-half)}
-    </React.Fragment>
+    <tr key={rowKey} className={rowClasses(line.type)}>
+      <td className={`w-12 min-w-12 border-r px-2 text-right align-top select-none ${gutterClasses(line.type)}`}>
+        {line.oldLineNumber ?? ""}
+      </td>
+      <td className={`w-12 min-w-12 border-r px-2 text-right align-top select-none ${gutterClasses(line.type)}`}>
+        {line.newLineNumber ?? ""}
+      </td>
+      <td className={`w-5 min-w-5 border-r px-1 text-center align-top select-none ${gutterClasses(line.type)}`}>{marker}</td>
+      <td className="px-3 py-0 align-top whitespace-pre-wrap break-all">
+        {line.segments.map((seg, i) => {
+          if (!seg.changed) return <React.Fragment key={i}>{seg.text}</React.Fragment>;
+          const highlight =
+            line.type === "add"
+              ? "rounded bg-emerald-500/40 dark:bg-emerald-400/30"
+              : "rounded bg-red-500/40 dark:bg-red-400/30";
+          return (
+            <span key={i} className={highlight}>
+              {seg.text}
+            </span>
+          );
+        })}
+      </td>
+    </tr>
   );
 }
 
 /**
- * "What exactly did we change" — a real text diff of a release's bundle against the one it's
- * compared to (see `packages/server/src/lib/bundleDiff.ts`), genuinely different from the
+ * "What exactly did we change" — a real GitHub-style text diff of a release's bundle against the
+ * one it's compared to (see `packages/server/src/lib/bundleDiff.ts`), genuinely different from the
  * compressed binary patch (`diffUrl`) a device downloads: that answers "how many bytes"; this
- * answers "what code". Word-level, not line-level — a real `--dev false` Metro bundle is minified
- * into very few, very long lines, so line diffing would just say "the whole file changed".
+ * answers "what code". The server beautifies both bundles before diffing (a real `--dev false`
+ * Metro bundle is minified onto one or a handful of unindented lines — diffing that raw text reads
+ * as gibberish even when technically precise), then diffs line-by-line with real line numbers and
+ * a few lines of surrounding context per hunk, highlighting the exact changed words within each
+ * changed line — the same "line hunks + word highlight" combination GitHub's own diff view uses.
  */
 export function BundleDiffView({ releaseId }: { releaseId: string }) {
   const { data, isLoading } = useApiQuery(() => api.releases.diff(releaseId), [releaseId]);
@@ -47,39 +76,53 @@ export function BundleDiffView({ releaseId }: { releaseId: string }) {
     return <p className="text-muted-foreground py-12 text-center text-sm">{data.reason}</p>;
   }
 
+  const hunks = data.hunks ?? [];
+
   return (
     <div className="grid gap-3">
       <div className="flex flex-wrap items-center gap-4 text-sm">
         <span className="text-muted-foreground">
           Compared to release <span className="font-mono font-medium">#{data.comparedToLabel}</span>
         </span>
-        <span className="font-mono text-emerald-600 dark:text-emerald-400">+{data.stats!.charsAdded.toLocaleString()}</span>
-        <span className="font-mono text-red-600 dark:text-red-400">-{data.stats!.charsRemoved.toLocaleString()}</span>
-        <span className="text-muted-foreground text-xs">characters</span>
+        <span className="font-mono text-emerald-600 dark:text-emerald-400">+{data.stats!.linesAdded.toLocaleString()}</span>
+        <span className="font-mono text-red-600 dark:text-red-400">-{data.stats!.linesRemoved.toLocaleString()}</span>
+        <span className="text-muted-foreground text-xs">lines</span>
+        {!data.beautified && (
+          <span className="text-muted-foreground text-xs">(shown as-is — could not be reformatted for display)</span>
+        )}
       </div>
-      <pre className="bg-muted/30 max-h-[36rem] overflow-auto rounded-md border p-4 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap">
-        {data.hunks!.map((hunk, i) => {
-          if (hunk.type === "add") {
-            return (
-              <span key={i} className="rounded bg-emerald-500/20 text-emerald-800 dark:text-emerald-300">
-                {hunk.value}
-              </span>
-            );
-          }
-          if (hunk.type === "remove") {
-            return (
-              <span key={i} className="rounded bg-red-500/20 text-red-800 line-through dark:text-red-300">
-                {hunk.value}
-              </span>
-            );
-          }
-          return (
-            <span key={i} className="text-muted-foreground italic">
-              {renderContext(hunk.value, i)}
-            </span>
-          );
-        })}
-      </pre>
+
+      {hunks.length === 0 ? (
+        <p className="text-muted-foreground py-12 text-center text-sm">
+          No visible differences once reformatted — the underlying bytes changed, but not the code.
+        </p>
+      ) : (
+        <div className="max-h-[36rem] overflow-auto rounded-md border">
+          <table className="w-full border-collapse font-mono text-xs leading-relaxed">
+            <tbody>
+              {hunks.map((hunk, hi) => (
+                <React.Fragment key={hi}>
+                  {hi > 0 && (
+                    <tr>
+                      <td colSpan={4} className="bg-muted/50 text-muted-foreground border-y px-3 py-1 select-none">
+                        ⋯
+                      </td>
+                    </tr>
+                  )}
+                  <tr>
+                    <td colSpan={4} className="bg-muted/30 text-muted-foreground border-y px-3 py-1 select-none">
+                      @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
+                    </td>
+                  </tr>
+                  {hunk.lines.map((line, li) => (
+                    <DiffRow key={li} line={line} rowKey={li} />
+                  ))}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

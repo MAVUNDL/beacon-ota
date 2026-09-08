@@ -481,7 +481,7 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     }
   });
 
-  it("computes a real human-readable word diff between a release and its predecessor", async () => {
+  it("computes a real GitHub-style line diff (with word-level highlight) between a release and its predecessor", async () => {
     const before = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
       method: "POST",
       token: ctx.token,
@@ -498,23 +498,35 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(diff.body.available).toBe(true);
     expect(diff.body.comparedToReleaseId).toBe(before.body.release.id);
     expect(diff.body.comparedToLabel).toBe(before.body.release.label);
-    expect(diff.body.stats.charsAdded).toBeGreaterThan(0);
-    expect(diff.body.stats.charsRemoved).toBeGreaterThan(0);
+    expect(diff.body.beautified).toBe(true);
+    expect(diff.body.stats.linesAdded).toBeGreaterThan(0);
+    expect(diff.body.stats.linesRemoved).toBeGreaterThan(0);
 
-    // Prove this is a genuine, word-precise diff of real content, not a placeholder or a
-    // whole-file "everything changed" blob. "hello-world" vs "goodbye-world" share the "-world"
-    // token exactly, so a correct word-level diff puts ONLY "hello"/"goodbye" in the
-    // added/removed hunks and "-world" (plus the large shared padding prefix) in unchanged
-    // context — a cruder line-or-file-level diff would instead flag the entire line as changed.
+    // Prove this is a genuine, line-based diff with real line numbers and word-level precision
+    // within the changed line — not a placeholder or a whole-file "everything changed" blob.
+    // "hello-world" vs "goodbye-world" share the "-world" token exactly, so a correct word-level
+    // diff puts ONLY "hello"/"goodbye" as a highlighted ("changed") segment on the removed/added
+    // line, with "-world" appearing as an unchanged segment on that same line — a cruder
+    // whole-line diff would instead flag the entire line as changed with no inner distinction.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const hunks: any[] = diff.body.hunks;
-    const removedText = hunks.filter((h) => h.type === "remove").map((h) => h.value).join("");
-    const addedText = hunks.filter((h) => h.type === "add").map((h) => h.value).join("");
-    const contextText = hunks.filter((h) => h.type === "context").map((h) => h.value).join("");
-    expect(removedText).toContain("hello");
-    expect(addedText).toContain("goodbye");
-    expect(contextText).toContain("-world"); // precisely NOT flagged as changed — proves word-level precision
-    expect(contextText).toContain("xxxx"); // the shared padding prefix from releaseBundle()
+    const allLines = hunks.flatMap((h) => h.lines);
+    const removedLine = allLines.find((l: any) => l.type === "remove");
+    const addedLine = allLines.find((l: any) => l.type === "add");
+    expect(removedLine).toBeTruthy();
+    expect(addedLine).toBeTruthy();
+    expect(removedLine.oldLineNumber).toBeGreaterThan(0);
+    expect(addedLine.newLineNumber).toBeGreaterThan(0);
+
+    const removedChanged = removedLine.segments.filter((s: any) => s.changed).map((s: any) => s.text).join("");
+    const removedUnchanged = removedLine.segments.filter((s: any) => !s.changed).map((s: any) => s.text).join("");
+    const addedChanged = addedLine.segments.filter((s: any) => s.changed).map((s: any) => s.text).join("");
+    expect(removedChanged).toContain("hello");
+    expect(addedChanged).toContain("goodbye");
+    expect(removedUnchanged).toContain("-world"); // precisely NOT flagged as changed — proves word-level precision
+
+    const contextLine = allLines.find((l: any) => l.type === "context" && l.segments[0].text.includes("xxxx"));
+    expect(contextLine).toBeTruthy(); // the shared padding prefix from releaseBundle() stayed unchanged context
   });
 
   it("diff is unavailable for the first release in a channel — nothing to compare against", async () => {

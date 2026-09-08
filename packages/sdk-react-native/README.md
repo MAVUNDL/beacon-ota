@@ -695,35 +695,50 @@ Nothing before this let anyone actually see the change.
 `GET /releases/:releaseId/diff` (CLI: `beacon releases diff`; dashboard: a new "Changes" tab on
 the release detail page) fetches both this release's bundle and the one it's compared against
 (the release its own binary patch already targets, falling back to the immediately preceding
-release in the channel) and computes a real text diff — `packages/server/src/lib/bundleDiff.ts`.
+release in the channel) and computes a real, **GitHub-style** text diff —
+`packages/server/src/lib/bundleDiff.ts`.
 
-**Word-level, not line-level, and deliberately reaching for a small trusted dependency (the `diff`
-package) instead of hand-rolling a Myers-diff implementation** — this is a diagnostic/inspection
-tool, not the product's core differentiator the way the binary patch codec is, so the tradeoff
-that favored "from scratch" for `delta.ts` doesn't apply here. Line-based diffing was tried first
-and rejected: a real `--dev false` Metro bundle is minified into one or a handful of very long
-lines, so a line diff would just report "the entire file changed" for almost any real edit.
+**First cut of this feature word-diffed the raw minified text and it was unusable** — technically
+precise, but a real `--dev false` Metro bundle is minified onto one or a handful of unindented
+lines with single-letter identifiers, so word-diffing it rendered as a wall of gibberish with no
+line structure for a human to anchor on (this was live user feedback after shipping it, not a
+theoretical concern). The fix: both bundles are run through `js-beautify` before diffing — purely
+cosmetic re-formatting for display, it never touches what's actually stored or shipped to devices
+— which restores real indentation and line breaks, and the diff itself switched to a genuine
+line-based diff via the `diff` package's `structuredPatch` (the same algorithm behind `git
+diff`/GitHub's unified diff view: real hunks with line numbers and a few lines of surrounding
+context, not the whole file, collapsing everything else with a `⋯` separator between hunks).
+Within each changed line, `diffWordsWithSpace` still highlights the exact words that changed —
+GitHub's own diff view combines line-level hunks with word-level highlighting the same way, so this
+isn't a novel format, it's matching the one every developer already reads diffs in every day.
+Reaching for two small trusted dependencies (`js-beautify`, `diff`) instead of writing a formatter
+and a diff algorithm from scratch was the right tradeoff here, same reasoning as before — this is a
+diagnostic/inspection tool, not the product's core differentiator the way the binary patch codec is.
 
 **Verified live end to end on real, independently-minified ~1 MB Metro bundles** (not synthetic
 fixtures — the actual release-mode output from this session's demo app), via both the CLI and the
-dashboard's new "Changes" tab: comparing two real releases whose only source difference was a
-banner color and a banner string correctly surfaced *exactly* `"#0d9488"` → `"#ea580c"` and
-`"VERSION 15 (GOOD)"` → `"VERSION RAMP TEST"` as the changed spans, in red/green, inline within
-~890,000 characters of correctly-identified unchanged context (truncated for display — the CLI
-and the dashboard both collapse long unchanged runs with a `[N chars unchanged]` marker, the same
-way `git diff` limits context, since showing the whole unchanged blob would be less useful, not
-more). The honest caveat, visible in that same real output: independently-minified builds also
-show some inevitable variable-rename noise (e.g. two short identifiers swapping which minified
-name they got) alongside the real change — this answers "what bytes changed and where", not "what
-would the diff look like before minification", since no build artifact here retains that.
+dashboard's "Changes" tab, after the beautify+line-diff rework: comparing two real releases whose
+only source difference was a banner color and a banner string now renders as a proper diff — real
+line numbers either side, `@@ -37091,7 +37091,7 @@`-style hunk headers, full-row red/green
+backgrounds, and *exactly* `"#0d9488"` → `"#ea580c"` and `"VERSION 15 (GOOD)"` → `"VERSION RAMP
+TEST"` highlighted as the changed words within their lines — indistinguishable in shape from a
+`git diff` of readable source. The honest caveat, visible in that same real output: beautification
+restores structure, not original identifier names — independently-minified builds still show some
+inevitable variable-rename noise (e.g. two short identifiers swapping which minified name they
+got) as real, correctly-detected line changes alongside the actual edit. This answers "what
+changed in the shipped code, laid out the way a diff should be", not "what would the diff look
+like before minification" — no build artifact here retains the original per-file source, since
+only the final bundle is ever uploaded.
 
 Integration-tested too: a release with a known small change against a large shared padding prefix
-correctly puts only the changed word in added/removed hunks and leaves an *adjacent, deliberately
-similar* token (`-world` in `hello-world` vs `goodbye-world`) in unchanged context — proving
-word-level precision, not just "some diff came back". Also covers the "first release in a
-channel" case (nothing to compare against, reported as `available: false` with a reason) and the
-this-release-is-too-large-to-diff-in-a-browser-tab cap (2 MB per side, generous for this project's
-demo bundles, tunable if a real bundle needs more headroom).
+produces a real line-based hunk with correct old/new line numbers, and the changed line's word
+segments correctly isolate only the changed word as `changed: true` while an *adjacent,
+deliberately similar* token (`-world` in `hello-world` vs `goodbye-world`) stays `changed: false`
+on that same line — proving both line-level structure and word-level precision, not just "some
+diff came back". Also covers the "first release in a channel" case (nothing to compare against,
+reported as `available: false` with a reason), the no-visible-difference-once-reformatted case
+(hunks: []), and the this-release-is-too-large-to-diff-in-a-browser-tab cap (2 MB per side,
+generous for this project's demo bundles, tunable if a real bundle needs more headroom).
 
 ## Configurable crash-rate threshold, webhook notifications, and scheduled rollout ramp
 

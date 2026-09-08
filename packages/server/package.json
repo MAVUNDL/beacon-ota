@@ -21,9 +21,11 @@
     "drizzle-orm": "^0.36.1",
     "hono": "^4.6.5",
     "jose": "^5.9.4",
+    "js-beautify": "^2.0.3",
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@types/js-beautify": "^1.14.3",
     "@types/node": "^22.7.5",
     "tsx": "^4.19.1",
     "typescript": "^5.6.3",

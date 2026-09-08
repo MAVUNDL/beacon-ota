@@ -244,29 +244,54 @@ export function registerReleasesCommands(program: Command): void {
 
   // -----------------------------------------------------------------------------------------
   // Human-readable bundle diff — "what exactly changed" between a release and the one it's
-  // compared against, as real text, not the compressed binary patch devices download. See
-  // packages/server/src/lib/bundleDiff.ts for the full rationale.
+  // compared against, as real text, not the compressed binary patch devices download. The server
+  // beautifies both bundles before diffing and returns real line-based hunks (line numbers, a few
+  // lines of context, word-level highlight within changed lines) — the same shape GitHub's own
+  // diff view uses. See packages/server/src/lib/bundleDiff.ts for the full rationale.
   // -----------------------------------------------------------------------------------------
-  interface DiffHunk {
+  interface DiffSegment {
+    text: string;
+    changed: boolean;
+  }
+  interface DiffLine {
     type: "add" | "remove" | "context";
-    value: string;
+    oldLineNumber: number | null;
+    newLineNumber: number | null;
+    segments: DiffSegment[];
+  }
+  interface DiffHunk {
+    oldStart: number;
+    oldLines: number;
+    newStart: number;
+    newLines: number;
+    lines: DiffLine[];
   }
   interface DiffResponse {
     comparedToLabel: number | null;
     available: boolean;
     reason?: string;
-    stats?: { charsAdded: number; charsRemoved: number };
+    beautified?: boolean;
+    stats?: { linesAdded: number; linesRemoved: number };
     hunks?: DiffHunk[];
   }
 
-  const MAX_CONTEXT_CHARS = 160;
-  /** Long unchanged runs (a real minified bundle can be almost entirely "context" around a small
-   *  change) are truncated for terminal display — the dashboard's diff view shows the full thing,
-   *  scrollably; a terminal has no such luxury. */
-  function truncateContext(value: string): string {
-    if (value.length <= MAX_CONTEXT_CHARS) return value;
-    const half = Math.floor(MAX_CONTEXT_CHARS / 2);
-    return `${value.slice(0, half)}${pc.italic(` …[${value.length - MAX_CONTEXT_CHARS} chars unchanged]… `)}${value.slice(-half)}`;
+  function renderDiffLine(line: DiffLine): void {
+    const oldNo = (line.oldLineNumber ?? "").toString().padStart(5);
+    const newNo = (line.newLineNumber ?? "").toString().padStart(5);
+    const marker = line.type === "add" ? "+" : line.type === "remove" ? "-" : " ";
+    const gutter = pc.dim(`${oldNo} ${newNo} ${marker} `);
+
+    const body = line.segments
+      .map((seg) => {
+        if (!seg.changed) return seg.text;
+        if (line.type === "add") return pc.bgGreen(pc.black(seg.text));
+        if (line.type === "remove") return pc.bgRed(pc.black(seg.text));
+        return seg.text;
+      })
+      .join("");
+
+    const colored = line.type === "add" ? pc.green(body) : line.type === "remove" ? pc.red(body) : body;
+    console.log(gutter + colored);
   }
 
   releases
@@ -286,13 +311,20 @@ export function registerReleasesCommands(program: Command): void {
       }
 
       console.log(pc.bold(`Release #${release.label} vs #${diff.comparedToLabel}`));
-      console.log(pc.green(`+${diff.stats!.charsAdded}`) + " " + pc.red(`-${diff.stats!.charsRemoved}`) + pc.dim(" characters"));
+      console.log(pc.green(`+${diff.stats!.linesAdded}`) + " " + pc.red(`-${diff.stats!.linesRemoved}`) + pc.dim(" lines"));
+      if (!diff.beautified) console.log(pc.dim("(shown as-is — could not be reformatted for display)"));
       console.log();
-      for (const hunk of diff.hunks!) {
-        if (hunk.type === "add") process.stdout.write(pc.bgGreen(pc.black(hunk.value)));
-        else if (hunk.type === "remove") process.stdout.write(pc.bgRed(pc.black(hunk.value)));
-        else process.stdout.write(pc.dim(truncateContext(hunk.value)));
+
+      if (!diff.hunks || diff.hunks.length === 0) {
+        console.log(pc.dim("No visible differences once reformatted — the underlying bytes changed, but not the code."));
+        return;
       }
+
+      diff.hunks.forEach((hunk, i) => {
+        if (i > 0) console.log(pc.dim("        ⋯"));
+        console.log(pc.cyan(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`));
+        for (const line of hunk.lines) renderDiffLine(line);
+      });
       console.log();
     });
 }
