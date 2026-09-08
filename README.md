@@ -224,6 +224,20 @@ headers, and correctly isolates the *exact* real change — a banner color (`#0d
 and a banner string (`"VERSION 15 (GOOD)"` → `"VERSION RAMP TEST"`) — as the highlighted words
 within their line, indistinguishable in shape from a diff of readable source.
 
+Immediately after that fix landed, the obvious follow-up request was GitHub's other diff tab:
+which *files* changed? A release bundle doesn't retain original file paths at all (Metro's release
+serializer strips them — confirmed against this project's own real bundles: zero of 542 modules
+carried a name argument), but it does retain real module boundaries, so a new "Files" tab (CLI:
+`beacon releases files`) partitions the same diff by Metro's own module id — the closest thing to
+a "file" that's actually left — listing only modules that differ, GitHub-PR-style, each with its
+own collapsible per-module diff. Verified on the same real bundles: asking for "Files changed"
+correctly returned exactly one file, `Module #516`, `+25 -25`, matching the whole-bundle stat line.
+Documented honestly rather than oversold: module ids can shift across builds that add new
+dependencies (they're assigned by build order, not a stable path hash), so the server detects when
+that looks likely and surfaces a warning instead of presenting renumbering noise as real changes.
+Full narrative in `packages/sdk-react-native/README.md`'s ""Files changed" — the same diff, per
+file" section.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via

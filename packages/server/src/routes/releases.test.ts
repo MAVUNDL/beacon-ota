@@ -70,6 +70,26 @@ function releaseBundle(uniqueSuffix: string): FormData {
   return form;
 }
 
+/**
+ * A bundle shaped like real Metro output — `__d(function(g,r,i,a,m,e,d){...}, <id>, [<deps>])`
+ * per module, no 4th (name) argument, exactly as confirmed against this project's own real
+ * `--dev false` release bundles (see bundleDiff.ts's `splitBundleIntoModules` doc comment) — so
+ * the server's per-module "Files changed" split has real module boundaries to find. Module 1 is
+ * the one that differs between two calls with different `moduleOneSuffix`; modules 0 and 2 are
+ * identical padding, standing in for the hundreds of genuinely-unchanged modules a real bundle
+ * would have around a small real edit.
+ */
+function metroLikeBundle(moduleOneSuffix: string): FormData {
+  const padding = "y".repeat(200);
+  const text =
+    `__d(function(g,r,i,a,m,e,d){var p="${padding}";},0,[]);` +
+    `__d(function(g,r,i,a,m,e,d){console.log(${JSON.stringify(moduleOneSuffix)});},1,[]);` +
+    `__d(function(g,r,i,a,m,e,d){var q="${padding}";},2,[]);`;
+  const form = new FormData();
+  form.append("bundle", new Blob([Buffer.from(text)], { type: "application/javascript" }), "bundle.js");
+  return form;
+}
+
 describe("releases + self-healing rollback (real DB, real routes)", () => {
   let ctx: AuthedContext;
 
@@ -527,6 +547,57 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
 
     const contextLine = allLines.find((l: any) => l.type === "context" && l.segments[0].text.includes("xxxx"));
     expect(contextLine).toBeTruthy(); // the shared padding prefix from releaseBundle() stayed unchanged context
+
+    // This test bundle is plain text, not shaped like a real Metro bundle (no `__d(...)` module
+    // registrations) — the per-module "Files changed" split should honestly decline rather than
+    // guess, and the whole-bundle diff above is unaffected by that.
+    expect(diff.body.files).toBeNull();
+  });
+
+  it("breaks the diff down by Metro module for the 'Files changed' view, listing only modules that actually changed", async () => {
+    const before = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: metroLikeBundle("hello-module"),
+    });
+    const after = await jsonRequest(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      token: ctx.token,
+      body: metroLikeBundle("goodbye-module"),
+    });
+
+    const diff = await jsonRequest(`/api/v1/releases/${after.body.release.id}/diff`, { token: ctx.token });
+    expect(diff.status).toBe(200);
+    expect(diff.body.available).toBe(true);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const files: any[] = diff.body.files;
+    expect(files).toBeTruthy();
+    // Only module 1 actually changed — modules 0 and 2 are byte-identical padding and shouldn't
+    // be listed at all, the same way GitHub's "Files changed" only lists files that differ.
+    expect(files).toHaveLength(1);
+    expect(files[0].moduleId).toBe(1);
+    expect(files[0].status).toBe("modified");
+    expect(files[0].stats.linesAdded).toBeGreaterThan(0);
+    expect(files[0].stats.linesRemoved).toBeGreaterThan(0);
+
+    const allLines = files[0].hunks.flatMap((h: any) => h.lines);
+    const removedChanged = allLines
+      .filter((l: any) => l.type === "remove")
+      .flatMap((l: any) => l.segments)
+      .filter((s: any) => s.changed)
+      .map((s: any) => s.text)
+      .join("");
+    const addedChanged = allLines
+      .filter((l: any) => l.type === "add")
+      .flatMap((l: any) => l.segments)
+      .filter((s: any) => s.changed)
+      .map((s: any) => s.text)
+      .join("");
+    // Word-boundary precision carries through the per-module diff too: "hello"/"goodbye" are the
+    // only changed tokens; "-module" is shared and correctly stays out of the changed segments.
+    expect(removedChanged).toContain("hello");
+    expect(addedChanged).toContain("goodbye");
   });
 
   it("diff is unavailable for the first release in a channel — nothing to compare against", async () => {

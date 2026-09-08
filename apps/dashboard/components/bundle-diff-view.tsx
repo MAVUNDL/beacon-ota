@@ -1,60 +1,9 @@
 "use client";
 
-import * as React from "react";
-
 import { api } from "@/lib/api";
 import { useApiQuery } from "@/lib/use-api-query";
 import { Skeleton } from "@/components/ui/skeleton";
-
-type DiffSegment = { text: string; changed: boolean };
-type DiffLine = {
-  type: "add" | "remove" | "context";
-  oldLineNumber: number | null;
-  newLineNumber: number | null;
-  segments: DiffSegment[];
-};
-type DiffHunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: DiffLine[] };
-
-function rowClasses(type: DiffLine["type"]): string {
-  if (type === "add") return "bg-emerald-500/10";
-  if (type === "remove") return "bg-red-500/10";
-  return "";
-}
-
-function gutterClasses(type: DiffLine["type"]): string {
-  if (type === "add") return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400";
-  if (type === "remove") return "bg-red-500/15 text-red-700 dark:text-red-400";
-  return "text-muted-foreground/50";
-}
-
-function DiffRow({ line, rowKey }: { line: DiffLine; rowKey: number }) {
-  const marker = line.type === "add" ? "+" : line.type === "remove" ? "-" : " ";
-  return (
-    <tr key={rowKey} className={rowClasses(line.type)}>
-      <td className={`w-12 min-w-12 border-r px-2 text-right align-top select-none ${gutterClasses(line.type)}`}>
-        {line.oldLineNumber ?? ""}
-      </td>
-      <td className={`w-12 min-w-12 border-r px-2 text-right align-top select-none ${gutterClasses(line.type)}`}>
-        {line.newLineNumber ?? ""}
-      </td>
-      <td className={`w-5 min-w-5 border-r px-1 text-center align-top select-none ${gutterClasses(line.type)}`}>{marker}</td>
-      <td className="px-3 py-0 align-top whitespace-pre-wrap break-all">
-        {line.segments.map((seg, i) => {
-          if (!seg.changed) return <React.Fragment key={i}>{seg.text}</React.Fragment>;
-          const highlight =
-            line.type === "add"
-              ? "rounded bg-emerald-500/40 dark:bg-emerald-400/30"
-              : "rounded bg-red-500/40 dark:bg-red-400/30";
-          return (
-            <span key={i} className={highlight}>
-              {seg.text}
-            </span>
-          );
-        })}
-      </td>
-    </tr>
-  );
-}
+import { DiffHunksTable } from "@/components/diff-hunks-table";
 
 /**
  * "What exactly did we change" — a real GitHub-style text diff of a release's bundle against the
@@ -65,6 +14,9 @@ function DiffRow({ line, rowKey }: { line: DiffLine; rowKey: number }) {
  * as gibberish even when technically precise), then diffs line-by-line with real line numbers and
  * a few lines of surrounding context per hunk, highlighting the exact changed words within each
  * changed line — the same "line hunks + word highlight" combination GitHub's own diff view uses.
+ *
+ * This tab shows the whole bundle as one diff. For the same change broken down by file, see the
+ * "Files" tab (`bundle-files-view.tsx`).
  */
 export function BundleDiffView({ releaseId }: { releaseId: string }) {
   const { data, isLoading } = useApiQuery(() => api.releases.diff(releaseId), [releaseId]);
@@ -97,31 +49,7 @@ export function BundleDiffView({ releaseId }: { releaseId: string }) {
           No visible differences once reformatted — the underlying bytes changed, but not the code.
         </p>
       ) : (
-        <div className="max-h-[36rem] overflow-auto rounded-md border">
-          <table className="w-full border-collapse font-mono text-xs leading-relaxed">
-            <tbody>
-              {hunks.map((hunk, hi) => (
-                <React.Fragment key={hi}>
-                  {hi > 0 && (
-                    <tr>
-                      <td colSpan={4} className="bg-muted/50 text-muted-foreground border-y px-3 py-1 select-none">
-                        ⋯
-                      </td>
-                    </tr>
-                  )}
-                  <tr>
-                    <td colSpan={4} className="bg-muted/30 text-muted-foreground border-y px-3 py-1 select-none">
-                      @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
-                    </td>
-                  </tr>
-                  {hunk.lines.map((line, li) => (
-                    <DiffRow key={li} line={line} rowKey={li} />
-                  ))}
-                </React.Fragment>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DiffHunksTable hunks={hunks} />
       )}
     </div>
   );

@@ -25,6 +25,21 @@ export const API_BASE_URL =
 
 export const AUTH_TOKEN_STORAGE_KEY = "beacon.token";
 
+/** One GitHub-style diff hunk — shared shape between the whole-bundle diff and the per-file
+ *  ("Files changed") diff, since both are the same rendering fed a different slice of hunks. */
+export interface DiffHunkDto {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: {
+    type: "add" | "remove" | "context";
+    oldLineNumber: number | null;
+    newLineNumber: number | null;
+    segments: { text: string; changed: boolean }[];
+  }[];
+}
+
 export class ApiError extends Error {
   status: number;
   details?: unknown;
@@ -255,7 +270,8 @@ export const api = {
     // Human-readable text diff between a release and the one it's compared against — genuinely
     // different from the compressed binary patch a device downloads (that answers "how many
     // bytes"; this answers "what code"). GitHub-style: beautified source, line-based hunks with
-    // real line numbers, word-level highlight within changed lines. See
+    // real line numbers, word-level highlight within changed lines — both for the whole bundle
+    // and, in `files`, broken down per Metro module ("Files changed"). See
     // packages/server/src/lib/bundleDiff.ts.
     diff: (releaseId: string) =>
       request<{
@@ -266,18 +282,15 @@ export const api = {
         reason?: string;
         beautified?: boolean;
         stats?: { linesAdded: number; linesRemoved: number };
-        hunks?: {
-          oldStart: number;
-          oldLines: number;
-          newStart: number;
-          newLines: number;
-          lines: {
-            type: "add" | "remove" | "context";
-            oldLineNumber: number | null;
-            newLineNumber: number | null;
-            segments: { text: string; changed: boolean }[];
-          }[];
-        }[];
+        hunks?: DiffHunkDto[];
+        files?: {
+          moduleId: number;
+          status: "added" | "removed" | "modified";
+          beautified: boolean;
+          stats: { linesAdded: number; linesRemoved: number };
+          hunks: DiffHunkDto[];
+        }[] | null;
+        filesNote?: string;
       }>(`/releases/${releaseId}/diff`),
     analytics: (releaseId: string) =>
       request<{

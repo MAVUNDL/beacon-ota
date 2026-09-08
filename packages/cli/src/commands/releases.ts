@@ -266,6 +266,13 @@ export function registerReleasesCommands(program: Command): void {
     newLines: number;
     lines: DiffLine[];
   }
+  interface DiffFile {
+    moduleId: number;
+    status: "added" | "removed" | "modified";
+    beautified: boolean;
+    stats: { linesAdded: number; linesRemoved: number };
+    hunks: DiffHunk[];
+  }
   interface DiffResponse {
     comparedToLabel: number | null;
     available: boolean;
@@ -273,6 +280,16 @@ export function registerReleasesCommands(program: Command): void {
     beautified?: boolean;
     stats?: { linesAdded: number; linesRemoved: number };
     hunks?: DiffHunk[];
+    files?: DiffFile[] | null;
+    filesNote?: string;
+  }
+
+  function renderHunks(hunks: DiffHunk[]): void {
+    hunks.forEach((hunk, i) => {
+      if (i > 0) console.log(pc.dim("        ⋯"));
+      console.log(pc.cyan(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`));
+      for (const line of hunk.lines) renderDiffLine(line);
+    });
   }
 
   function renderDiffLine(line: DiffLine): void {
@@ -320,10 +337,64 @@ export function registerReleasesCommands(program: Command): void {
         return;
       }
 
-      diff.hunks.forEach((hunk, i) => {
-        if (i > 0) console.log(pc.dim("        ⋯"));
-        console.log(pc.cyan(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`));
-        for (const line of hunk.lines) renderDiffLine(line);
+      renderHunks(diff.hunks);
+      console.log();
+    });
+
+  // -----------------------------------------------------------------------------------------
+  // Same diff, broken down by "file" — the closest thing to a file a release bundle actually
+  // retains is Metro's own module boundary (a release build strips original file paths entirely;
+  // see splitBundleIntoModules's doc comment in packages/server/src/lib/bundleDiff.ts for why).
+  // Mirrors GitHub's PR "Files changed" tab: only modules that actually differ are listed.
+  // -----------------------------------------------------------------------------------------
+  releases
+    .command("files")
+    .description("Show the diff broken down by Metro module — the closest thing to \"files changed\" a release bundle retains (GET /releases/:id/diff)")
+    .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
+    .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .requiredOption("--release <label>", "Release label")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: ReleaseSelectorOpts) => {
+      const { client, release } = await resolveReleaseByLabel(opts);
+      const diff = await client.get<DiffResponse>(`/releases/${release.id}/diff`);
+
+      if (!diff.available) {
+        console.log(pc.dim(diff.reason ?? "No diff available for this release."));
+        return;
+      }
+
+      if (!diff.files) {
+        console.log(
+          pc.dim(
+            "This bundle doesn't look like a standard Metro bundle we can confidently split into files — " +
+              "run `beacon releases diff` for the whole-bundle diff instead.",
+          ),
+        );
+        return;
+      }
+
+      console.log(pc.bold(`Release #${release.label} vs #${diff.comparedToLabel}`));
+      console.log(pc.dim(`${diff.files.length} file${diff.files.length === 1 ? "" : "s"} changed`));
+      if (diff.filesNote) console.log(pc.yellow(diff.filesNote));
+      console.log();
+
+      if (diff.files.length === 0) {
+        console.log(pc.dim("No visible differences once reformatted — the underlying bytes changed, but not the code."));
+        return;
+      }
+
+      const statusColor = { added: pc.green, removed: pc.red, modified: pc.yellow } as const;
+      diff.files.forEach((file, i) => {
+        if (i > 0) console.log();
+        const status = statusColor[file.status](file.status.toUpperCase());
+        console.log(
+          pc.bold(`Module #${file.moduleId}`) +
+            ` ${status} ` +
+            pc.green(`+${file.stats.linesAdded}`) +
+            " " +
+            pc.red(`-${file.stats.linesRemoved}`),
+        );
+        renderHunks(file.hunks);
       });
       console.log();
     });

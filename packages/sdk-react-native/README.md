@@ -740,6 +740,50 @@ reported as `available: false` with a reason), the no-visible-difference-once-re
 (hunks: []), and the this-release-is-too-large-to-diff-in-a-browser-tab cap (2 MB per side,
 generous for this project's demo bundles, tunable if a real bundle needs more headroom).
 
+### "Files changed" — the same diff, per file
+
+The obvious next question after seeing one giant diff is GitHub's own next tab: which *files*
+changed? A release bundle doesn't literally have files anymore — Metro packs every source module
+into one JS file — but it does still have real module boundaries: Metro's require runtime wraps
+every module, dev and release builds alike, as `__d(function(g,r,i,a,m,e,d){ ...body... }, <id>,
+[<dep ids>])`. In a dev bundle that call also carries the original file path as a 4th argument (for
+the error overlay/HMR); checked against this project's own real release bundles rather than
+assumed — **zero of 542 modules in a real `--dev false` bundle carried that argument**. Metro's
+release serializer strips it to save bytes. So there is no original file name left to recover here
+without also generating, uploading, and storing a source map — a materially bigger feature nothing
+in this codebase does today — but the module boundary itself is real, and stable across two builds
+of the same source tree as long as nothing upstream in the dependency graph shifted its numbering.
+
+`splitBundleIntoModules` (`packages/server/src/lib/bundleDiff.ts`) finds every module's start/end by
+matching that literal `__d(function(` / `},<id>,[<deps>])` shape — deliberately not a full JS
+parser (matching braces correctly inside every string/template/regex literal is a parser's job, and
+this is a diagnostic view, not the product's core differentiator) — and sanity-checks its own
+output rather than ever guessing: if a module's boundaries don't line up cleanly, the whole split is
+discarded (`files: null`) and the existing whole-bundle diff is served on its own, unaffected.
+When it succeeds, each module present in only one build, or whose raw bytes differ between builds,
+becomes one "file" — labelled `Module #<id>`, not a path, since that's honestly what's known — with
+its own beautified, line-based, word-highlighted diff (same renderer as the whole-bundle view,
+just fed a smaller slice); modules whose bytes are byte-identical are omitted entirely, the same
+way GitHub only lists files that changed. CLI: `beacon releases files`. Dashboard: a new "Files"
+tab alongside "Changes".
+
+**Verified live on the same real, independently-minified ~1 MB Metro bundles** used above (542
+real modules each): asking for the "Files changed" view on the release whose only source
+difference was a banner color and string returned **exactly one file** — `Module #516`, status
+`modified`, `+25 -25` lines — matching the whole-bundle diff's stat line exactly, confirmed via
+both `beacon releases files` (colorized terminal output, gutter + hunk headers scoped to that one
+module) and the dashboard's collapsible "Files" list in a real browser.
+
+**Honest limitation, stated up front rather than hidden**: Metro's module ids are assigned during
+that one build's dependency-graph traversal — they are not a stable hash of the file path, so
+adding or removing an unrelated dependency upstream can shift every downstream module's id and
+make this view report far more "changed" files than a person actually touched. `computeBundleDiff`
+detects this (more than 30% of modules differing between the two builds) and surfaces a
+`filesNote` explaining it rather than silently presenting renumbering noise as real changes — shown
+in both the CLI and the dashboard when it fires. For the common OTA case — a small in-place
+tweak, no new dependencies — module ids stay put and the file list is exactly the files that
+changed, as demonstrated above.
+
 ## Configurable crash-rate threshold, webhook notifications, and scheduled rollout ramp
 
 Three more gaps closed in the same pass, all server-side (`packages/db/src/schema.ts` gained

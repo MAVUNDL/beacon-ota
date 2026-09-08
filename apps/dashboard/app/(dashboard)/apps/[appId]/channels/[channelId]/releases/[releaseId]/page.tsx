@@ -23,6 +23,7 @@ import { AdoptionChart } from "@/components/charts/adoption-chart";
 import { EventBreakdownChart } from "@/components/charts/event-breakdown-chart";
 import { AllowlistDialog } from "@/components/allowlist-dialog";
 import { BundleDiffView } from "@/components/bundle-diff-view";
+import { BundleFilesView } from "@/components/bundle-files-view";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PromoteReleaseDialog } from "@/components/promote-release-dialog";
 import { QaTestLab } from "@/components/qa-test-lab";
@@ -235,6 +236,7 @@ export default function ReleaseDetailPage() {
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="changes">Changes</TabsTrigger>
+          <TabsTrigger value="files">Files</TabsTrigger>
           <TabsTrigger value="qa">QA Test Lab</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="grid gap-4 lg:grid-cols-2">
@@ -265,6 +267,9 @@ export default function ReleaseDetailPage() {
         </TabsContent>
         <TabsContent value="changes">
           <BundleDiffView releaseId={release.id} />
+        </TabsContent>
+        <TabsContent value="files">
+          <BundleFilesView releaseId={release.id} />
         </TabsContent>
         <TabsContent value="qa">
           <QaTestLab releaseId={release.id} />
