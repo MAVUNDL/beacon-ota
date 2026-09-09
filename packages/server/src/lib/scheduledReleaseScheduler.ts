@@ -1,6 +1,7 @@
-import { and, eq } from "drizzle-orm";
-import { db, releases } from "@beacon/db";
+import { and, db, eq, releases, updateReturning } from "@beacon/db";
 import { recordAuditEvent } from "./auditLog.js";
+
+type ReleaseRow = typeof releases.$inferSelect;
 
 /**
  * The background half of scheduled releases: a release uploaded now but meant to go live later
@@ -18,19 +19,19 @@ export async function runScheduledReleaseTick(now: Date = new Date()): Promise<v
   });
 
   for (const release of due) {
-    const [activated] = await db
-      .update(releases)
-      .set({
+    const activated = await updateReturning<ReleaseRow>(
+      releases,
+      {
         status: "active",
         scheduledActivationAt: null,
         promotedAt: release.rolloutPercentage > 0 ? now : release.promotedAt,
-      })
+      },
       // `eq(status, "scheduled")` here too (not just in the SELECT above) as the same
       // optimistic-concurrency guard the crash-rollback path uses — if something else already
       // moved this release off "scheduled" between the query and this update (a manual PATCH
       // landing in the same instant), this simply becomes a no-op rather than clobbering it.
-      .where(and(eq(releases.id, release.id), eq(releases.status, "scheduled")))
-      .returning();
+      and(eq(releases.id, release.id), eq(releases.status, "scheduled")),
+    );
     if (!activated) continue; // lost the race to a manual change — nothing to log
 
     const channel = await db.query.channels.findFirst({

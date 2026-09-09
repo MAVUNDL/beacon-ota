@@ -1,7 +1,6 @@
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
-import { and, eq } from "drizzle-orm";
-import { db, devices, releases, deploymentEvents } from "@beacon/db";
+import { and, db, devices, releases, deploymentEvents, eq, updateReturning, upsertReturning } from "@beacon/db";
 import { CheckForUpdateRequestSchema, ReportStatusRequestSchema } from "@beacon/shared";
 import { isReleaseAvailableToDevice, matchesRange, shouldAutoRollback } from "@beacon/core";
 import { autoHealRollback } from "../lib/releaseRecovery.js";
@@ -36,19 +35,15 @@ deviceApiRoutes.post("/check-for-update", zValidator("json", CheckForUpdateReque
   });
   if (!channel) return c.json({ updateAvailable: false, release: null });
 
-  await db
-    .insert(devices)
-    .values({
-      appId: app.id,
-      deviceId: body.deviceId,
-      platform: body.platform,
-      appVersion: body.currentVersion,
-      osVersion: body.osVersion ?? null,
-    })
-    .onConflictDoUpdate({
-      target: [devices.appId, devices.deviceId],
-      set: { appVersion: body.currentVersion, osVersion: body.osVersion ?? null, lastSeenAt: new Date() },
-    });
+  await upsertReturning(
+    devices,
+    () =>
+      db.query.devices.findFirst({
+        where: (t, { and: andFn, eq: eqFn }) => andFn(eqFn(t.appId, app.id), eqFn(t.deviceId, body.deviceId)),
+      }),
+    { appId: app.id, deviceId: body.deviceId, platform: body.platform, appVersion: body.currentVersion, osVersion: body.osVersion ?? null },
+    { appVersion: body.currentVersion, osVersion: body.osVersion ?? null, lastSeenAt: new Date() },
+  );
 
   const candidates = await db.query.releases.findMany({
     where: (t, { eq: eqFn }) => eqFn(t.channelId, channel.id),
@@ -150,14 +145,14 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
         // `eq(releases.status, "active")` in the WHERE (not just the SET) doubles as an
         // optimistic-concurrency guard: two crash reports evaluating true at nearly the same
         // moment would otherwise both try to roll back and both self-heal, creating a duplicate
-        // recovery release. Only the request whose UPDATE actually flips a row (checked via
-        // `.returning()`, not assumed) goes on to call autoHealRollback below.
-        const rolledBackRows = await db
-          .update(releases)
-          .set({ status: "rolled_back", rolloutPercentage: 0, ...CLEARED_RAMP_FIELDS })
-          .where(and(eq(releases.id, body.releaseId), eq(releases.status, "active")))
-          .returning();
-        if (rolledBackRows.length > 0) {
+        // recovery release. Only the request whose UPDATE actually flipped a row (checked via
+        // `updateReturning`'s result, not assumed) goes on to call autoHealRollback below.
+        const rolledBack = await updateReturning<typeof releases.$inferSelect>(
+          releases,
+          { status: "rolled_back", rolloutPercentage: 0, ...CLEARED_RAMP_FIELDS },
+          and(eq(releases.id, body.releaseId), eq(releases.status, "active")),
+        );
+        if (rolledBack) {
           await db.insert(deploymentEvents).values({
             releaseId: body.releaseId,
             deviceId: "__server__",
@@ -168,7 +163,7 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
           // crash-triggered rollback benefits from it exactly as much as an operator-triggered
           // one. No session/user here (this endpoint is API-key-authenticated, device-facing, not
           // a logged-in dashboard user), hence `createdByUserId: null`.
-          const recoveryRelease = await autoHealRollback(app.id, release.channelId, rolledBackRows[0], null);
+          const recoveryRelease = await autoHealRollback(app.id, release.channelId, rolledBack, null);
           await notifyRollback(app.webhookUrl, {
             event: "rollback_auto",
             app: { id: app.id, slug: app.slug, name: app.name },

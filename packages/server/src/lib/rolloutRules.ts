@@ -1,5 +1,4 @@
-import { eq } from "drizzle-orm";
-import { db, rolloutRules } from "@beacon/db";
+import { db, eq, rolloutRules } from "@beacon/db";
 
 /**
  * Completes a feature that was only ever half-built: `rollout_rules` (`packages/db/src/

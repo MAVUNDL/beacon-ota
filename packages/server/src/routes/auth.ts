@@ -1,10 +1,13 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { db, organizations, users } from "@beacon/db";
+import { db, insertReturning, organizations, users } from "@beacon/db";
 import { hashPassword, requireSession, signSession, verifyPassword } from "../auth.js";
 
 export const authRoutes = new Hono();
+
+type OrganizationRow = typeof organizations.$inferSelect;
+type UserRow = typeof users.$inferSelect;
 
 const SignupSchema = z.object({
   orgName: z.string().min(2),
@@ -24,11 +27,14 @@ authRoutes.post("/signup", zValidator("json", SignupSchema), async (c) => {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "");
 
-  const [org] = await db.insert(organizations).values({ name: orgName, slug }).returning();
-  const [user] = await db
-    .insert(users)
-    .values({ orgId: org.id, name, email, passwordHash: hashPassword(password), role: "owner" })
-    .returning();
+  const org = await insertReturning<OrganizationRow>(organizations, { name: orgName, slug });
+  const user = await insertReturning<UserRow>(users, {
+    orgId: org.id,
+    name,
+    email,
+    passwordHash: hashPassword(password),
+    role: "owner",
+  });
 
   const token = await signSession({ userId: user.id, orgId: org.id, role: "owner" });
   return c.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role }, org });

@@ -4,6 +4,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
+import { getDriver } from "@beacon/db";
 import { env } from "./env.js";
 import { requireApiKey, requireSession } from "./auth.js";
 import { authRoutes } from "./routes/auth.js";
@@ -12,6 +13,7 @@ import { releaseRoutes } from "./routes/releases.js";
 import { deviceApiRoutes } from "./routes/deviceApi.js";
 import { orgsRoutes } from "./routes/orgs.js";
 import { qaSessionRoutes } from "./routes/qaSessions.js";
+import { systemRoutes } from "./routes/system.js";
 import { startRolloutRampScheduler } from "./lib/rolloutRampScheduler.js";
 import { startScheduledReleaseScheduler } from "./lib/scheduledReleaseScheduler.js";
 
@@ -20,7 +22,10 @@ const app = new Hono();
 app.use("*", logger());
 app.use("*", cors());
 
-app.get("/health", (c) => c.json({ ok: true, service: "beacon-server" }));
+// `dbDriver` here is deliberately non-sensitive — which of postgres/mysql/sqlite is active, never
+// a connection string or credentials — so the dashboard's read-only "Database" settings panel can
+// show an operator what's actually configured without a separate authenticated endpoint for it.
+app.get("/health", (c) => c.json({ ok: true, service: "beacon-server", dbDriver: getDriver() }));
 
 // Local-fs storage driver serves uploaded bundles/patches straight off disk in dev; point
 // BEACON_LOCAL_PUBLIC_BASE_URL at this route (see packages/providers/src/localFs.ts).
@@ -55,7 +60,7 @@ api.route("/auth", authRoutes);
 // including the device API's — confirmed via a real device failing to check for updates with
 // requireSession's "Missing bearer token" instead of ever reaching deviceApiRoutes. Explicit
 // patterns below have no such ambiguity: each only matches the real paths it names.
-for (const pattern of ["/apps", "/apps/*", "/channels/*", "/releases/*", "/orgs/*", "/qa-sessions/*"]) {
+for (const pattern of ["/apps", "/apps/*", "/channels/*", "/releases/*", "/orgs/*", "/qa-sessions/*", "/system/*", "/credentials/*"]) {
   api.use(pattern, requireSession);
 }
 for (const pattern of ["/check-for-update", "/report-status"]) {
@@ -66,6 +71,7 @@ api.route("/apps", appsRoutes);
 api.route("/", releaseRoutes);
 api.route("/orgs", orgsRoutes);
 api.route("/", qaSessionRoutes);
+api.route("/", systemRoutes);
 api.route("/", deviceApiRoutes);
 
 app.route("/api/v1", api);

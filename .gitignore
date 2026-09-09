@@ -17,3 +17,9 @@ android/app/build/
 *.keystore
 !.env.example
 .beacon-storage/
+.beacon-sqlite/
+.beacon-sqlite-test/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

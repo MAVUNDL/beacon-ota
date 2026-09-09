@@ -151,6 +151,51 @@ export type AppMember = {
 export type ReleaseWithAuthor = Release & { authorName: string | null };
 
 export const api = {
+  // `/health` is mounted directly on the server's top-level app, not under `/api/v1` like every
+  // other route here — it's meant to work as a plain unauthenticated liveness probe. `dbDriver`
+  // is deliberately the only non-trivial field: which of postgres/mysql/sqlite is active, never a
+  // connection string or credentials, so the "Database" settings page can show what's actually
+  // configured without needing its own authenticated endpoint.
+  system: {
+    health: async () => {
+      const origin = API_BASE_URL.replace(/\/api\/v1\/?$/, "");
+      const res = await fetch(`${origin}/health`);
+      if (!res.ok) throw new ApiError(`Health check failed (${res.status})`, res.status);
+      return res.json() as Promise<{ ok: boolean; service: string; dbDriver: "postgres" | "mysql" | "sqlite" }>;
+    },
+    // Live introspection of the actual running database — not generated from source, read back
+    // from the database's own catalog. See packages/server/src/lib/systemIntrospection.ts.
+    schema: () =>
+      request<{ tables: { name: string; columns: { name: string; type: string; nullable: boolean }[] }[] }>("/system/schema"),
+    migrations: () => request<{ migrations: { hash: string; createdAt: string | null }[] }>("/system/migrations"),
+  },
+
+  // A generic, encrypted-at-rest credential vault (see packages/db/src/schema/postgres.ts's
+  // `credentials` table doc comment) — today only `database` kind is implemented, but the shape
+  // is deliberately reusable for whatever the next integration needs to store a secret for.
+  // Saving a connection here never makes the running server switch to it — see the "Database"
+  // settings page and packages/db/src/client.ts's doc comment for why that's a boot-time choice.
+  credentials: {
+    database: {
+      list: () =>
+        request<{
+          credentials: { id: string; name: string; driver: string; createdByName: string | null; createdAt: string }[];
+        }>("/credentials/database"),
+      test: (body: { driver: "postgres" | "mysql" | "sqlite"; connectionString: string }) =>
+        request<{ ok: true; message: string } | { ok: false; reason: string }>("/credentials/database/test", {
+          method: "POST",
+          json: body,
+        }),
+      create: (body: { name: string; driver: "postgres" | "mysql" | "sqlite"; connectionString: string }) =>
+        request<{ credential: { id: string; name: string; driver: string; createdAt: string } }>("/credentials/database", {
+          method: "POST",
+          json: body,
+        }),
+      remove: (credentialId: string) =>
+        request<{ deleted: true }>(`/credentials/database/${credentialId}`, { method: "DELETE" }),
+    },
+  },
+
   auth: {
     signup: (body: { orgName: string; name: string; email: string; password: string }) =>
       request<{ token: string; user: AuthUser; org: Organization }>("/auth/signup", {

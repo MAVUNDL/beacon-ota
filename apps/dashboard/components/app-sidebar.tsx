@@ -8,6 +8,7 @@ import {
   BarChart3,
   ChevronsLeft,
   ChevronsRight,
+  Database,
   History,
   KeyRound,
   LayoutGrid,
@@ -192,6 +193,13 @@ export function AppSidebar({
             label="API keys"
             collapsed={collapsed}
             active={pathname === "/settings/api-keys"}
+          />
+          <NavLink
+            href="/settings/database"
+            icon={Database}
+            label="Database"
+            collapsed={collapsed}
+            active={pathname === "/settings/database"}
           />
         </div>
       </nav>

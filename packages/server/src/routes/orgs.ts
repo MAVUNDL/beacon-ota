@@ -1,8 +1,10 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { db, users } from "@beacon/db";
+import { db, insertReturning, users } from "@beacon/db";
 import { hashPassword } from "../auth.js";
+
+type UserRow = typeof users.$inferSelect;
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount pattern
 // ("/orgs/*") directly on the top-level app — see index.ts's comment for why a `"*"` on this
@@ -40,10 +42,16 @@ orgsRoutes.post("/me/members", zValidator("json", InviteMemberSchema), async (c)
   const existing = await db.query.users.findFirst({ where: (t, { eq }) => eq(t.email, body.email) });
   if (existing) return c.json({ error: "A user with that email already exists" }, 409);
 
-  const [member] = await db
-    .insert(users)
-    .values({ orgId, name: body.name, email: body.email, passwordHash: hashPassword(body.password), role: body.role })
-    .returning({ id: users.id, name: users.name, email: users.email, role: users.role, createdAt: users.createdAt });
+  const created = await insertReturning<UserRow>(users, {
+    orgId,
+    name: body.name,
+    email: body.email,
+    passwordHash: hashPassword(body.password),
+    role: body.role,
+  });
+  // Never let the password hash leave the server, same care as every other "just created" row
+  // that carries a secret (apps.ts's signingPrivateKeyEncrypted, api key's keyHash).
+  const { passwordHash: _omit, ...member } = created;
 
   return c.json({ member }, 201);
 });

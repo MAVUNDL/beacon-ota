@@ -1,8 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { and, eq, sql } from "drizzle-orm";
-import { db, releases, deploymentEvents } from "@beacon/db";
+import { and, db, releases, deploymentEvents, eq, insertReturning, sql, updateReturning } from "@beacon/db";
 import { createBundleDiff, isValidRange, sha256Hex, signBundle } from "@beacon/core";
 import { decryptPrivateKey } from "../lib/masterKey.js";
 import { storage } from "../lib/storage.js";
@@ -245,31 +244,28 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
   // deviceApi.ts only ever considers status "active" — until whichever gate applies clears.
   const initialStatus = owned.channel.requireApproval ? "pending_approval" : scheduledActivationAt ? "scheduled" : "active";
 
-  const [release] = await db
-    .insert(releases)
-    .values({
-      channelId: owned.channel.id,
-      label: nextLabel,
-      targetAppVersion,
-      bundleUrl,
-      bundleHash,
-      bundleSize: newBundle.length,
-      diffFromReleaseId,
-      diffUrl,
-      diffSize,
-      signature,
-      isMandatory: isMandatory ?? false,
-      rolloutPercentage,
-      status: initialStatus,
-      scheduledActivationAt,
-      description: description ?? null,
-      commitSha: commitSha ?? null,
-      sourcePatch: sourcePatch ?? null,
-      secretScanFindings: secretFindings.length > 0 ? secretFindings : null,
-      createdByUserId: c.get("session").userId,
-      promotedAt: initialStatus === "active" && rolloutPercentage > 0 ? new Date() : null,
-    })
-    .returning();
+  const release = await insertReturning<ReleaseRow>(releases, {
+    channelId: owned.channel.id,
+    label: nextLabel,
+    targetAppVersion,
+    bundleUrl,
+    bundleHash,
+    bundleSize: newBundle.length,
+    diffFromReleaseId,
+    diffUrl,
+    diffSize,
+    signature,
+    isMandatory: isMandatory ?? false,
+    rolloutPercentage,
+    status: initialStatus,
+    scheduledActivationAt,
+    description: description ?? null,
+    commitSha: commitSha ?? null,
+    sourcePatch: sourcePatch ?? null,
+    secretScanFindings: secretFindings.length > 0 ? secretFindings : null,
+    createdByUserId: c.get("session").userId,
+    promotedAt: initialStatus === "active" && rolloutPercentage > 0 ? new Date() : null,
+  });
 
   await recordAuditEvent({
     orgId: c.get("orgId"),
@@ -323,16 +319,16 @@ releaseRoutes.patch("/releases/:releaseId", zValidator("json", UpdateReleaseSche
   // scheduledReleaseScheduler.ts's doc comment.
   const cancelsSchedule = patch.rolloutPercentage !== undefined || patch.status !== undefined;
 
-  const [updated] = await db
-    .update(releases)
-    .set({
+  const updated = await updateReturning<ReleaseRow>(
+    releases,
+    {
       ...patch,
       ...(cancelsRamp ? CLEARED_RAMP_FIELDS : {}),
       ...(cancelsSchedule ? { scheduledActivationAt: null } : {}),
       promotedAt: patch.rolloutPercentage && patch.rolloutPercentage > 0 ? new Date() : owned.release.promotedAt,
-    })
-    .where(eq(releases.id, owned.release.id))
-    .returning();
+    },
+    eq(releases.id, owned.release.id),
+  );
 
   return c.json({ release: updated });
 });
@@ -395,11 +391,11 @@ releaseRoutes.post("/releases/:releaseId/rollback", async (c) => {
   const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
 
-  const [updated] = await db
-    .update(releases)
-    .set({ status: "rolled_back", rolloutPercentage: 0, scheduledActivationAt: null, ...CLEARED_RAMP_FIELDS })
-    .where(eq(releases.id, owned.release.id))
-    .returning();
+  const updated = await updateReturning<ReleaseRow>(
+    releases,
+    { status: "rolled_back", rolloutPercentage: 0, scheduledActivationAt: null, ...CLEARED_RAMP_FIELDS },
+    eq(releases.id, owned.release.id),
+  );
 
   await db.insert(deploymentEvents).values({
     releaseId: owned.release.id,
@@ -461,16 +457,16 @@ releaseRoutes.post("/releases/:releaseId/approve", async (c) => {
   const stillScheduled = owned.release.scheduledActivationAt != null && owned.release.scheduledActivationAt > new Date();
   const nextStatus = stillScheduled ? "scheduled" : "active";
 
-  const [updated] = await db
-    .update(releases)
-    .set({
+  const updated = await updateReturning<ReleaseRow>(
+    releases,
+    {
       status: nextStatus,
       approvedByUserId: c.get("session").userId,
       approvedAt: new Date(),
       promotedAt: nextStatus === "active" && owned.release.rolloutPercentage > 0 ? new Date() : owned.release.promotedAt,
-    })
-    .where(eq(releases.id, owned.release.id))
-    .returning();
+    },
+    eq(releases.id, owned.release.id),
+  );
 
   await recordAuditEvent({
     orgId: c.get("orgId"),
@@ -498,11 +494,11 @@ releaseRoutes.post("/releases/:releaseId/reject", async (c) => {
     return c.json({ error: "You can't reject your own release — ask a teammate to review it" }, 403);
   }
 
-  const [updated] = await db
-    .update(releases)
-    .set({ status: "disabled", rolloutPercentage: 0 })
-    .where(eq(releases.id, owned.release.id))
-    .returning();
+  const updated = await updateReturning<ReleaseRow>(
+    releases,
+    { status: "disabled", rolloutPercentage: 0 },
+    eq(releases.id, owned.release.id),
+  );
 
   await recordAuditEvent({
     orgId: c.get("orgId"),
@@ -717,16 +713,16 @@ releaseRoutes.post("/releases/:releaseId/ramp", zValidator("json", StartRampSche
   if (!owned) return c.json({ error: "Not found" }, 404);
 
   const { targetPercentage, durationMs } = c.req.valid("json");
-  const [updated] = await db
-    .update(releases)
-    .set({
+  const updated = await updateReturning<ReleaseRow>(
+    releases,
+    {
       rampFromPercentage: owned.release.rolloutPercentage,
       rampToPercentage: targetPercentage,
       rampDurationMs: durationMs,
       rampStartedAt: new Date(),
-    })
-    .where(eq(releases.id, owned.release.id))
-    .returning();
+    },
+    eq(releases.id, owned.release.id),
+  );
 
   return c.json({ release: updated });
 });
@@ -738,11 +734,11 @@ releaseRoutes.delete("/releases/:releaseId/ramp", async (c) => {
   // Cancels the ramp in place — rolloutPercentage stays at whatever it last ticked to, it just
   // stops climbing further. Not a revert to rampFromPercentage; an operator who wants a specific
   // value after cancelling can still PATCH rolloutPercentage directly.
-  const [updated] = await db
-    .update(releases)
-    .set({ rampFromPercentage: null, rampToPercentage: null, rampDurationMs: null, rampStartedAt: null })
-    .where(eq(releases.id, owned.release.id))
-    .returning();
+  const updated = await updateReturning<ReleaseRow>(
+    releases,
+    { rampFromPercentage: null, rampToPercentage: null, rampDurationMs: null, rampStartedAt: null },
+    eq(releases.id, owned.release.id),
+  );
 
   return c.json({ release: updated });
 });

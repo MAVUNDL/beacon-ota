@@ -1,6 +1,6 @@
 import { scryptSync, randomBytes } from "node:crypto";
-import { db } from "./client.js";
-import { apps, channels, organizations, users } from "./schema.js";
+import { db, apps, channels, organizations, users } from "./client.js";
+import { insertReturning } from "./portable.js";
 
 function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
@@ -11,48 +11,44 @@ function hashPassword(password: string): string {
 async function main() {
   console.log("Seeding demo organization, user, app, and channels...");
 
-  const [org] = await db
-    .insert(organizations)
-    .values({ name: "Demo Org", slug: "demo-org" })
-    .onConflictDoNothing()
-    .returning();
+  // Idempotent by checking first rather than leaning on each dialect's own "insert or do
+  // nothing" syntax (Postgres/SQLite's `ON CONFLICT DO NOTHING` vs. MySQL's `INSERT IGNORE`/`ON
+  // DUPLICATE KEY UPDATE`) — this is a one-off dev convenience script, not a hot path, so the
+  // extra round trip per row is a non-issue, and it reads the same regardless of which dialect
+  // is active.
+  let orgRow = await db.query.organizations.findFirst({ where: (o, { eq }) => eq(o.slug, "demo-org") });
+  if (!orgRow) {
+    orgRow = await insertReturning<typeof organizations.$inferSelect>(organizations, { name: "Demo Org", slug: "demo-org" });
+  }
 
-  const orgRow = org ?? (await db.query.organizations.findFirst({ where: (o, { eq }) => eq(o.slug, "demo-org") }));
-  if (!orgRow) throw new Error("Failed to create or find demo org");
-
-  await db
-    .insert(users)
-    .values({
+  const existingUser = await db.query.users.findFirst({ where: (u, { eq }) => eq(u.email, "demo@beacon.dev") });
+  if (!existingUser) {
+    await insertReturning(users, {
       orgId: orgRow.id,
       email: "demo@beacon.dev",
       name: "Demo User",
       passwordHash: hashPassword("beacon-demo"),
       role: "owner",
-    })
-    .onConflictDoNothing();
+    });
+  }
 
-  const [app] = await db
-    .insert(apps)
-    .values({
+  let appRow = await db.query.apps.findFirst({ where: (a, { eq }) => eq(a.slug, "demo-app") });
+  if (!appRow) {
+    appRow = await insertReturning<typeof apps.$inferSelect>(apps, {
       orgId: orgRow.id,
       name: "Demo React Native App",
       slug: "demo-app",
       platform: "both",
       bundleId: "com.beacon.demo",
-    })
-    .onConflictDoNothing()
-    .returning();
+    });
+  }
 
-  const appRow = app ?? (await db.query.apps.findFirst({ where: (a, { eq }) => eq(a.slug, "demo-app") }));
-  if (!appRow) throw new Error("Failed to create or find demo app");
-
-  await db
-    .insert(channels)
-    .values([
-      { appId: appRow.id, name: "production" },
-      { appId: appRow.id, name: "staging" },
-    ])
-    .onConflictDoNothing();
+  for (const name of ["production", "staging"]) {
+    const existingChannel = await db.query.channels.findFirst({
+      where: (c, { and, eq }) => and(eq(c.appId, appRow.id), eq(c.name, name)),
+    });
+    if (!existingChannel) await insertReturning(channels, { appId: appRow.id, name });
+  }
 
   console.log("Seed complete.");
   console.log(`  Org:   ${orgRow.slug} (${orgRow.id})`);

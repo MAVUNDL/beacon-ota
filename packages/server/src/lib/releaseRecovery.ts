@@ -1,4 +1,4 @@
-import { db, releases } from "@beacon/db";
+import { db, insertReturning, releases } from "@beacon/db";
 import { createBundleDiff, sha256Hex } from "@beacon/core";
 import { storage } from "./storage.js";
 
@@ -77,29 +77,25 @@ export async function copyReleaseIntoChannel(
   const bundleKey = `${appId}/${targetChannelId}/${nextLabel}/bundle.js`;
   const { url: bundleUrl } = await storage.upload(bundleKey, sourceBundle, "application/javascript");
 
-  const [copy] = await db
-    .insert(releases)
-    .values({
-      channelId: targetChannelId,
-      label: nextLabel,
-      targetAppVersion: source.targetAppVersion,
-      bundleUrl,
-      bundleHash,
-      bundleSize: sourceBundle.length,
-      diffFromReleaseId,
-      diffUrl,
-      diffSize,
-      signature: source.signature,
-      isMandatory: source.isMandatory,
-      rolloutPercentage: opts.rolloutPercentage,
-      status: opts.status ?? "active",
-      description: opts.description !== undefined ? opts.description : source.description,
-      createdByUserId: opts.createdByUserId,
-      promotedFromReleaseId: source.id,
-      promotedAt: (opts.status ?? "active") === "active" && opts.rolloutPercentage > 0 ? new Date() : null,
-    })
-    .returning();
-  return copy;
+  return insertReturning<ReleaseRow>(releases, {
+    channelId: targetChannelId,
+    label: nextLabel,
+    targetAppVersion: source.targetAppVersion,
+    bundleUrl,
+    bundleHash,
+    bundleSize: sourceBundle.length,
+    diffFromReleaseId,
+    diffUrl,
+    diffSize,
+    signature: source.signature,
+    isMandatory: source.isMandatory,
+    rolloutPercentage: opts.rolloutPercentage,
+    status: opts.status ?? "active",
+    description: opts.description !== undefined ? opts.description : source.description,
+    createdByUserId: opts.createdByUserId,
+    promotedFromReleaseId: source.id,
+    promotedAt: (opts.status ?? "active") === "active" && opts.rolloutPercentage > 0 ? new Date() : null,
+  });
 }
 
 /**

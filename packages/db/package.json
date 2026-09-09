@@ -9,18 +9,25 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "generate": "drizzle-kit generate",
+    "generate": "drizzle-kit generate --config drizzle.postgres.config.ts",
+    "generate:postgres": "drizzle-kit generate --config drizzle.postgres.config.ts",
+    "generate:mysql": "drizzle-kit generate --config drizzle.mysql.config.ts",
+    "generate:sqlite": "drizzle-kit generate --config drizzle.sqlite.config.ts",
     "migrate": "tsx src/migrate.ts",
-    "studio": "drizzle-kit studio",
+    "test-connection": "tsx src/testConnection.ts",
+    "studio": "drizzle-kit studio --config drizzle.postgres.config.ts",
     "seed": "tsx src/seed.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@beacon/shared": "workspace:*",
+    "better-sqlite3": "^13.0.3",
     "drizzle-orm": "^0.36.1",
+    "mysql2": "^3.24.4",
     "postgres": "^3.4.4"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "drizzle-kit": "^0.28.0",
     "tsx": "^4.19.1",
     "typescript": "^5.6.3"

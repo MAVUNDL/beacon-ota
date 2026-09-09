@@ -2,8 +2,7 @@ import { randomBytes, scryptSync, timingSafeEqual, createHash } from "node:crypt
 import { SignJWT, jwtVerify } from "jose";
 import type { Context, Next } from "hono";
 import { env } from "./env.js";
-import { db, apiKeys as apiKeysTable } from "@beacon/db";
-import { eq } from "drizzle-orm";
+import { db, apiKeys as apiKeysTable, eq } from "@beacon/db";
 
 const secretKey = new TextEncoder().encode(env.JWT_SECRET);
 

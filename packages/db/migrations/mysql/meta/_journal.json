@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "mysql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "5",
+      "when": 1788955507860,
+      "tag": "0000_lyrical_ser_duncan",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "5",
+      "when": 1788956967220,
+      "tag": "0001_minor_microbe",
+      "breakpoints": true
+    }
+  ]
+}

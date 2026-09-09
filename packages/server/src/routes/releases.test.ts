@@ -19,8 +19,7 @@
  */
 import http from "node:http";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
-import { closeDb, db, organizations } from "@beacon/db";
+import { closeDb, db, eq, organizations } from "@beacon/db";
 import { app } from "../index.js";
 import { runRolloutRampTick } from "../lib/rolloutRampScheduler.js";
 import { runScheduledReleaseTick } from "../lib/scheduledReleaseScheduler.js";

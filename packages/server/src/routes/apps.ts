@@ -1,8 +1,19 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { and, eq } from "drizzle-orm";
-import { db, apps, channels, apiKeys as apiKeysTable, appMembers } from "@beacon/db";
+import {
+  and,
+  db,
+  apps,
+  channels,
+  apiKeys as apiKeysTable,
+  appMembers,
+  deleteAndCheck,
+  eq,
+  insertReturning,
+  updateReturning,
+  upsertReturning,
+} from "@beacon/db";
 import { generateSigningKeyPair } from "@beacon/core";
 import { PlatformEnum } from "@beacon/shared";
 import { encryptPrivateKey } from "../lib/masterKey.js";
@@ -14,6 +25,11 @@ import { listAuditLog, recordAuditEvent } from "../lib/auditLog.js";
 // registered on this router (or on any wrapper app) mounted at a root-ish prefix isn't safely
 // scoped by Hono and leaked into sibling routers instead.
 export const appsRoutes = new Hono();
+
+type AppRow = typeof apps.$inferSelect;
+type ChannelRow = typeof channels.$inferSelect;
+type ApiKeyRow = typeof apiKeysTable.$inferSelect;
+type AppMemberRow = typeof appMembers.$inferSelect;
 
 appsRoutes.get("/", async (c) => {
   const orgId = c.get("orgId");
@@ -49,18 +65,15 @@ appsRoutes.post("/", zValidator("json", CreateAppSchema), async (c) => {
   // inside the RN SDK config and every bundle/patch is verified against it before applying.
   const { publicKey, privateKey } = generateSigningKeyPair();
 
-  const [app] = await db
-    .insert(apps)
-    .values({
-      orgId,
-      name: body.name,
-      slug: body.slug,
-      platform: body.platform,
-      bundleId: body.bundleId,
-      signingPublicKey: publicKey,
-      signingPrivateKeyEncrypted: encryptPrivateKey(privateKey),
-    })
-    .returning();
+  const app = await insertReturning<AppRow>(apps, {
+    orgId,
+    name: body.name,
+    slug: body.slug,
+    platform: body.platform,
+    bundleId: body.bundleId,
+    signingPublicKey: publicKey,
+    signingPrivateKeyEncrypted: encryptPrivateKey(privateKey),
+  });
 
   // Seed the two channels every app starts with.
   await db.insert(channels).values([
@@ -84,11 +97,8 @@ appsRoutes.get("/:appId", async (c) => {
 
 appsRoutes.delete("/:appId", async (c) => {
   const orgId = c.get("orgId");
-  const result = await db
-    .delete(apps)
-    .where(and(eq(apps.id, c.req.param("appId")), eq(apps.orgId, orgId)))
-    .returning({ id: apps.id });
-  if (result.length === 0) return c.json({ error: "Not found" }, 404);
+  const deleted = await deleteAndCheck(apps, and(eq(apps.id, c.req.param("appId")), eq(apps.orgId, orgId)));
+  if (!deleted) return c.json({ error: "Not found" }, 404);
   return c.json({ deleted: true });
 });
 
@@ -111,16 +121,16 @@ appsRoutes.patch("/:appId/auto-rollback-config", zValidator("json", AutoRollback
   const orgId = c.get("orgId");
   const body = c.req.valid("json");
 
-  const [updated] = await db
-    .update(apps)
-    .set({
+  const updated = await updateReturning<AppRow>(
+    apps,
+    {
       ...(body.minSampleSize !== undefined ? { autoRollbackMinSampleSize: body.minSampleSize } : {}),
       ...(body.crashRateThreshold !== undefined ? { autoRollbackCrashRateThreshold: body.crashRateThreshold } : {}),
       ...(body.observationWindowMs !== undefined ? { autoRollbackObservationWindowMs: body.observationWindowMs } : {}),
       ...(body.webhookUrl !== undefined ? { webhookUrl: body.webhookUrl } : {}),
-    })
-    .where(and(eq(apps.id, c.req.param("appId")), eq(apps.orgId, orgId)))
-    .returning();
+    },
+    and(eq(apps.id, c.req.param("appId")), eq(apps.orgId, orgId)),
+  );
 
   if (!updated) return c.json({ error: "Not found" }, 404);
 
@@ -158,10 +168,7 @@ appsRoutes.get("/:appId/channels", async (c) => {
 const CreateChannelSchema = z.object({ name: z.string().min(1).regex(/^[a-z0-9-]+$/) });
 
 appsRoutes.post("/:appId/channels", zValidator("json", CreateChannelSchema), async (c) => {
-  const [channel] = await db
-    .insert(channels)
-    .values({ appId: c.req.param("appId"), name: c.req.valid("json").name })
-    .returning();
+  const channel = await insertReturning<ChannelRow>(channels, { appId: c.req.param("appId"), name: c.req.valid("json").name });
   return c.json({ channel }, 201);
 });
 
@@ -171,11 +178,11 @@ const UpdateChannelSchema = z.object({ requireApproval: z.boolean() });
 // releaseStatusEnum's "pending_approval" comment in packages/db/src/schema.ts. Doesn't touch
 // releases that already exist; only affects what happens the next time someone deploys here.
 appsRoutes.patch("/:appId/channels/:channelId", zValidator("json", UpdateChannelSchema), async (c) => {
-  const [updated] = await db
-    .update(channels)
-    .set({ requireApproval: c.req.valid("json").requireApproval })
-    .where(and(eq(channels.id, c.req.param("channelId")), eq(channels.appId, c.req.param("appId"))))
-    .returning();
+  const updated = await updateReturning<ChannelRow>(
+    channels,
+    { requireApproval: c.req.valid("json").requireApproval },
+    and(eq(channels.id, c.req.param("channelId")), eq(channels.appId, c.req.param("appId"))),
+  );
   if (!updated) return c.json({ error: "Not found" }, 404);
 
   await recordAuditEvent({
@@ -224,10 +231,7 @@ appsRoutes.post("/:appId/api-keys", zValidator("json", CreateApiKeySchema), asyn
   const orgId = c.get("orgId");
   const { fullKey, prefix, hash } = generateApiKey();
 
-  const [row] = await db
-    .insert(apiKeysTable)
-    .values({ orgId, name: c.req.valid("json").name, keyPrefix: prefix, keyHash: hash })
-    .returning();
+  const row = await insertReturning<ApiKeyRow>(apiKeysTable, { orgId, name: c.req.valid("json").name, keyPrefix: prefix, keyHash: hash });
 
   // The full key is only ever returned once — the server never stores or shows it again.
   const { keyHash: _omit, ...safeRow } = row;
@@ -236,12 +240,12 @@ appsRoutes.post("/:appId/api-keys", zValidator("json", CreateApiKeySchema), asyn
 
 appsRoutes.delete("/api-keys/:keyId", async (c) => {
   const orgId = c.get("orgId");
-  const result = await db
-    .update(apiKeysTable)
-    .set({ revokedAt: new Date() })
-    .where(and(eq(apiKeysTable.id, c.req.param("keyId")), eq(apiKeysTable.orgId, orgId)))
-    .returning({ id: apiKeysTable.id });
-  if (result.length === 0) return c.json({ error: "Not found" }, 404);
+  const updated = await updateReturning<ApiKeyRow>(
+    apiKeysTable,
+    { revokedAt: new Date() },
+    and(eq(apiKeysTable.id, c.req.param("keyId")), eq(apiKeysTable.orgId, orgId)),
+  );
+  if (!updated) return c.json({ error: "Not found" }, 404);
   return c.json({ revoked: true });
 });
 
@@ -290,11 +294,15 @@ appsRoutes.post("/:appId/members", zValidator("json", AddAppMemberSchema), async
   });
   if (!targetUser) return c.json({ error: "No such user in this organization" }, 404);
 
-  const [member] = await db
-    .insert(appMembers)
-    .values({ appId: app.id, userId, role })
-    .onConflictDoUpdate({ target: [appMembers.appId, appMembers.userId], set: { role } })
-    .returning();
+  const member = await upsertReturning<AppMemberRow>(
+    appMembers,
+    () =>
+      db.query.appMembers.findFirst({
+        where: (t, { and: andFn, eq: eqFn }) => andFn(eqFn(t.appId, app.id), eqFn(t.userId, userId)),
+      }),
+    { appId: app.id, userId, role },
+    { role },
+  );
 
   return c.json({ member: { ...member, name: targetUser.name, email: targetUser.email } }, 201);
 });
@@ -303,11 +311,8 @@ appsRoutes.delete("/:appId/members/:userId", async (c) => {
   const app = await loadOwnedApp(c.req.param("appId"), c.get("orgId"));
   if (!app) return c.json({ error: "Not found" }, 404);
 
-  const result = await db
-    .delete(appMembers)
-    .where(and(eq(appMembers.appId, app.id), eq(appMembers.userId, c.req.param("userId"))))
-    .returning({ id: appMembers.id });
-  if (result.length === 0) return c.json({ error: "Not found" }, 404);
+  const removed = await deleteAndCheck(appMembers, and(eq(appMembers.appId, app.id), eq(appMembers.userId, c.req.param("userId"))));
+  if (!removed) return c.json({ error: "Not found" }, 404);
   return c.json({ removed: true });
 });
 

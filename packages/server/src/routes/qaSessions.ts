@@ -1,8 +1,9 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { eq } from "drizzle-orm";
-import { db, qaTestSessions } from "@beacon/db";
+import { db, eq, insertReturning, qaTestSessions, updateReturning } from "@beacon/db";
+
+type QaTestSessionRow = typeof qaTestSessions.$inferSelect;
 
 /**
  * QA test-lab: lets a tester load a not-yet-rolled-out release inside the app (via the RN SDK's
@@ -47,10 +48,11 @@ qaSessionRoutes.post(
     const release = await assertReleaseOwnedByOrg(c.req.param("releaseId"), c.get("orgId"));
     if (!release) return c.json({ error: "Not found" }, 404);
 
-    const [session] = await db
-      .insert(qaTestSessions)
-      .values({ releaseId: release.id, testerDeviceId: c.req.valid("json").testerDeviceId, status: "pending" })
-      .returning();
+    const session = await insertReturning<QaTestSessionRow>(qaTestSessions, {
+      releaseId: release.id,
+      testerDeviceId: c.req.valid("json").testerDeviceId,
+      status: "pending",
+    });
     return c.json({ qaSession: session }, 201);
   },
 );
@@ -69,11 +71,11 @@ qaSessionRoutes.patch("/qa-sessions/:sessionId", zValidator("json", UpdateQaSess
   if (!release) return c.json({ error: "Not found" }, 404);
 
   const body = c.req.valid("json");
-  const [updated] = await db
-    .update(qaTestSessions)
-    .set({ status: body.status, feedback: body.feedback ?? session.feedback })
-    .where(eq(qaTestSessions.id, session.id))
-    .returning();
+  const updated = await updateReturning<QaTestSessionRow>(
+    qaTestSessions,
+    { status: body.status, feedback: body.feedback ?? session.feedback },
+    eq(qaTestSessions.id, session.id),
+  );
 
   return c.json({ qaSession: updated });
 });

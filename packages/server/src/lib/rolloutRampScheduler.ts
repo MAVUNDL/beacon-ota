@@ -1,5 +1,4 @@
-import { eq } from "drizzle-orm";
-import { db, releases } from "@beacon/db";
+import { db, eq, releases } from "@beacon/db";
 import { computeRampedPercentage, isRampComplete } from "@beacon/core";
 
 /**

@@ -259,6 +259,78 @@ stated up front: this needs the previous commit reachable locally, which a shall
 rather than silently showing nothing. Full narrative in `packages/sdk-react-native/README.md`'s
 "Real source diff — the actual React Native code, not the bundle" section.
 
+A ninth pass closed several smaller gaps found the same way as everything above — using the
+product and noticing what was missing, not planning it upfront: "Changes"/"Files" can now diff a
+release against *any* other release of the app (any channel — e.g. "what's different between
+staging and production right now"), not just the one auto-picked; the scheduled rollout ramp and
+the crash-rate auto-rollback now actually talk to each other (a ramp mid-climb correctly cancels
+itself if crashes spike, instead of climbing straight through an active incident); a new "Project
+Files" tab browses the *entire* project at a release's commit, not just what changed, for releases
+deployed with `beacon deploy`; a real second-person approval gate (`channels.requireApproval`,
+`pending_approval` status, a self-approval guard) makes "review before it ships" enforceable, not
+just a convention; every uploaded bundle is scanned for accidentally-committed secrets (AWS keys,
+private key blocks, ...) before it ships, blocking on a high-severity match unless explicitly
+overridden; releases can be scheduled to activate automatically at a future time instead of
+requiring someone to come back and flip a switch; and an audit log now records who did what, when
+— rollbacks, approvals, config changes — distinguishing a real person's action from a system one
+(a crash-triggered rollback, a scheduled activation) rather than treating both the same.
+
+A tenth pass changed something more structural than a feature: Beacon is no longer fixed to
+Postgres. The prompt was direct — self-hosting shouldn't force you onto a database you don't
+already run, the same "bring your own storage" flexibility `packages/providers` already gives
+bundle storage should extend to the database underneath it. `BEACON_DB_DRIVER` now picks between
+three structurally identical schemas (`packages/db/src/schema/postgres.ts`, `mysql.ts`,
+`sqlite.ts` — same table names, same columns, same relations, verified by construction rather than
+assumed), each translating the same design decisions into that dialect's own column types:
+application-generated UUID primary keys instead of database-generated ones (so MySQL, which has no
+`RETURNING` clause, never needs one — every insert/update that used to destructure `.returning()`
+now goes through a small dialect-aware helper in `packages/db/src/portable.ts` instead), enum
+columns as plain validated `text` instead of native Postgres enums (no real enum type exists in
+SQLite, and MySQL's differs enough that maintaining three genuinely different enum mechanisms
+wasn't worth it for what was already secondary defense-in-depth over the zod validation at the API
+boundary), and millisecond-precision timestamps explicitly configured on all three (both MySQL's
+`DATETIME` and SQLite's integer-timestamp mode silently default to *zero* sub-second precision —
+found via a real test failure, not inspection: two audit-log rows written in the same second
+sorted unpredictably once neither database could tell which came first). **Verified live, not just
+typechecked**: the same 39-test integration suite that already covered releases, promotion,
+self-healing rollback, canary allowlists, approval gates, secret scanning, scheduled releases, and
+the audit log — unchanged — passes identically against a real Postgres (including a real
+in-place migration of this session's own live dev database, `uuid`/enum columns converted to
+`text` with every row's data and every foreign key intact), a real MySQL 8 container, and a real
+SQLite file, each migrated from a genuine `drizzle-kit generate` and applied via a driver-aware
+`packages/db/src/migrate.ts`. A `pnpm --filter @beacon/db run test-connection` command verifies a
+connection string actually works before committing to it in production.
+
+An eleventh pass followed directly from feedback on that database work: a settings page that only
+*describes* the active database wasn't enough — "it doesn't allow a user to connect the db on the
+UI" — so the dashboard's "Database" page now has a real "Connect a database" form, both on the UI
+and, per the same feedback ("both on ui and cli"), a matching `beacon db` CLI command group hitting
+the identical routes: pick a driver, paste a connection string, hit "Test connection"
+(which actually opens it — `postgres`/`mysql2`/`better-sqlite3`, live, ephemeral, nothing persisted
+on failure) and only then "Save," which stores it AES-256-GCM-encrypted at rest. That storage is
+deliberately a generic, `kind`-discriminated `credentials` table (`packages/db/src/schema/*.ts`),
+not a `db_connections`-only one — a real credential vault meant to be reused the moment the next
+integration (GitHub, Slack, whatever) needs somewhere to keep a secret, not a one-off for this
+feature. Saving a connection still doesn't hot-swap the running server's own database — a live
+process can't safely replace its own connection pool out from under itself, and this dashboard is
+itself served by whichever database is currently active — so making a saved connection the active
+one still means setting `BEACON_DB_DRIVER`/`DATABASE_URL`, migrating, and restarting, exactly as
+before; the page says so plainly rather than implying otherwise. The same pass added live
+visibility into the database itself, per a direct follow-up ask ("show what the schema looks like
+and migrations applied, we need to track those"): a schema browser reading real tables and columns
+back from the database's own catalog (`information_schema` on Postgres/MySQL, `PRAGMA table_info`
+on SQLite — not the TypeScript source, which could in principle drift from what's actually been
+applied) and a migrations history reading Drizzle's own `__drizzle_migrations` tracking table.
+Also `beacon db list`/`schema`/`migrations` read the exact same live data as their dashboard tabs.
+**Verified live**: created and deleted a real saved connection through both surfaces — the actual
+browser UI and `beacon db connect`/`list`/`remove` — confirming a connection saved from one shows
+up identically in the other; confirmed the stored `encrypted_payload` is genuine ciphertext with no
+trace of the plaintext password when queried directly; confirmed the delete route is scoped to the
+caller's own org (an authorization bug caught and fixed before it shipped); confirmed both the
+dashboard tabs and `beacon db schema`/`migrations` render this repository's real 13 tables and all
+10 real applied migrations; and confirmed the row count in the live database returns to zero after
+removing every test credential from both surfaces.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via
