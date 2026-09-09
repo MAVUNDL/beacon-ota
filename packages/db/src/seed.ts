@@ -1,6 +1,8 @@
 import { scryptSync, randomBytes } from "node:crypto";
-import { db, apps, channels, organizations, users } from "./client.js";
-import { insertReturning } from "./portable.js";
+import { systemDb, organizations, users } from "./systemClient.js";
+import { bundlingDb, apps, channels } from "./bundlingClient.js";
+import { systemInsertReturning } from "./systemPortable.js";
+import { insertReturning } from "./bundlingPortable.js";
 
 function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
@@ -16,14 +18,14 @@ async function main() {
   // DUPLICATE KEY UPDATE`) — this is a one-off dev convenience script, not a hot path, so the
   // extra round trip per row is a non-issue, and it reads the same regardless of which dialect
   // is active.
-  let orgRow = await db.query.organizations.findFirst({ where: (o, { eq }) => eq(o.slug, "demo-org") });
+  let orgRow = await systemDb.query.organizations.findFirst({ where: (o, { eq }) => eq(o.slug, "demo-org") });
   if (!orgRow) {
-    orgRow = await insertReturning<typeof organizations.$inferSelect>(organizations, { name: "Demo Org", slug: "demo-org" });
+    orgRow = await systemInsertReturning<typeof organizations.$inferSelect>(organizations, { name: "Demo Org", slug: "demo-org" });
   }
 
-  const existingUser = await db.query.users.findFirst({ where: (u, { eq }) => eq(u.email, "demo@beacon.dev") });
+  const existingUser = await systemDb.query.users.findFirst({ where: (u, { eq }) => eq(u.email, "demo@beacon.dev") });
   if (!existingUser) {
-    await insertReturning(users, {
+    await systemInsertReturning(users, {
       orgId: orgRow.id,
       email: "demo@beacon.dev",
       name: "Demo User",
@@ -32,7 +34,10 @@ async function main() {
     });
   }
 
-  let appRow = await db.query.apps.findFirst({ where: (a, { eq }) => eq(a.slug, "demo-app") });
+  // Apps/channels live in the Bundling DB — see `bundlingClient.ts`'s doc comment. `orgId` here is
+  // a soft reference to the System DB row above, not a real foreign key (the two databases can't
+  // share one).
+  let appRow = await bundlingDb.query.apps.findFirst({ where: (a, { eq }) => eq(a.slug, "demo-app") });
   if (!appRow) {
     appRow = await insertReturning<typeof apps.$inferSelect>(apps, {
       orgId: orgRow.id,
@@ -44,7 +49,7 @@ async function main() {
   }
 
   for (const name of ["production", "staging"]) {
-    const existingChannel = await db.query.channels.findFirst({
+    const existingChannel = await bundlingDb.query.channels.findFirst({
       where: (c, { and, eq }) => and(eq(c.appId, appRow.id), eq(c.name, name)),
     });
     if (!existingChannel) await insertReturning(channels, { appId: appRow.id, name });

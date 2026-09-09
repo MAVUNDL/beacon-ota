@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { and, db, releases, deploymentEvents, eq, insertReturning, sql, updateReturning } from "@beacon/db";
+import { and, bundlingDb, releases, deploymentEvents, eq, insertReturning, sql, systemDb, updateReturning } from "@beacon/db";
 import { createBundleDiff, isValidRange, sha256Hex, signBundle } from "@beacon/core";
 import { decryptPrivateKey } from "../lib/masterKey.js";
 import { storage } from "../lib/storage.js";
@@ -21,9 +21,9 @@ export const releaseRoutes = new Hono();
 
 /** Loads a channel and confirms it (via its app) belongs to the caller's org. Returns null if not. */
 async function loadOwnedChannel(channelId: string, orgId: string) {
-  const channel = await db.query.channels.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, channelId) });
+  const channel = await bundlingDb.query.channels.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, channelId) });
   if (!channel) return null;
-  const app = await db.query.apps.findFirst({
+  const app = await bundlingDb.query.apps.findFirst({
     where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, channel.appId), eqFn(t.orgId, orgId)),
   });
   if (!app) return null;
@@ -32,35 +32,47 @@ async function loadOwnedChannel(channelId: string, orgId: string) {
 
 /** Loads a release and confirms it (via channel -> app) belongs to the caller's org. */
 async function loadOwnedRelease(releaseId: string, orgId: string) {
-  const release = await db.query.releases.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, releaseId) });
+  const release = await bundlingDb.query.releases.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, releaseId) });
   if (!release) return null;
   const owned = await loadOwnedChannel(release.channelId, orgId);
   if (!owned) return null;
   return { release, ...owned };
 }
 
-/** Strips a joined `createdBy: {name}` down to a flat `authorName`, never leaking the rest of the
- *  users row (the same class of bug as the earlier `GET /apps` private-key leak — see that fix's
- *  commit). `with: { createdBy: { columns: { name: true } } }` already limits the join to just
- *  `name` at the query level; this only reshapes the response, it isn't the only safety net. */
-function withAuthorName<T extends { createdBy: { name: string } | null }>(
-  release: T,
-): Omit<T, "createdBy"> & { authorName: string | null } {
-  const { createdBy, ...rest } = release;
-  return { ...rest, authorName: createdBy?.name ?? null };
+/** Attaches a flat `authorName` looked up from the System DB by `createdByUserId` — releases live
+ *  in the Bundling DB and `createdByUserId` is a soft reference (see `schema/bundling/postgres.ts`'s
+ *  doc comment), so this can't be a single relational `with: { createdBy: {...} }` query the way it
+ *  could before the system/bundling split; only `name` is ever selected, never the rest of the
+ *  users row (the same class of care as the earlier `GET /apps` private-key leak). Batched — one
+ *  query for however many releases are being returned, not one per release. */
+async function attachAuthorNames<T extends { createdByUserId: string | null }>(
+  rows: T[],
+): Promise<(Omit<T, "createdByUserId"> & { authorName: string | null })[]> {
+  const userIds = [...new Set(rows.map((r) => r.createdByUserId).filter((id): id is string => id !== null))];
+  const authors = userIds.length
+    ? await systemDb.query.users.findMany({ where: (t, { inArray }) => inArray(t.id, userIds), columns: { id: true, name: true } })
+    : [];
+  const nameById = new Map(authors.map((a) => [a.id, a.name]));
+  return rows.map(({ createdByUserId, ...rest }) => ({ ...rest, authorName: createdByUserId ? (nameById.get(createdByUserId) ?? null) : null }));
+}
+
+async function attachAuthorName<T extends { createdByUserId: string | null }>(
+  row: T,
+): Promise<Omit<T, "createdByUserId"> & { authorName: string | null }> {
+  const [withName] = await attachAuthorNames([row]);
+  return withName;
 }
 
 releaseRoutes.get("/channels/:channelId/releases", async (c) => {
   const owned = await loadOwnedChannel(c.req.param("channelId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
 
-  const rows = await db.query.releases.findMany({
+  const rows = await bundlingDb.query.releases.findMany({
     where: (t, { eq: eqFn }) => eqFn(t.channelId, owned.channel.id),
     orderBy: (t, { desc: descFn }) => descFn(t.label),
     limit: Math.min(Number(c.req.query("limit") ?? 50), 200),
-    with: { createdBy: { columns: { name: true } } },
   });
-  return c.json({ releases: rows.map(withAuthorName) });
+  return c.json({ releases: await attachAuthorNames(rows) });
 });
 
 /** Every release across every channel of an app, newest first — for the dashboard's "compare to
@@ -68,22 +80,22 @@ releaseRoutes.get("/channels/:channelId/releases", async (c) => {
  *  staging release against what's currently live in production). Channel name is joined in since
  *  labels are only unique per-channel, not per-app. */
 releaseRoutes.get("/apps/:appId/releases", async (c) => {
-  const app = await db.query.apps.findFirst({
+  const app = await bundlingDb.query.apps.findFirst({
     where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, c.req.param("appId")), eqFn(t.orgId, c.get("orgId"))),
   });
   if (!app) return c.json({ error: "Not found" }, 404);
 
-  const appChannels = await db.query.channels.findMany({ where: (t, { eq: eqFn }) => eqFn(t.appId, app.id) });
+  const appChannels = await bundlingDb.query.channels.findMany({ where: (t, { eq: eqFn }) => eqFn(t.appId, app.id) });
   const channelById = new Map(appChannels.map((ch) => [ch.id, ch.name]));
 
-  const rows = await db.query.releases.findMany({
+  const rows = await bundlingDb.query.releases.findMany({
     where: (t, { inArray }) => inArray(t.channelId, appChannels.map((ch) => ch.id)),
     orderBy: (t, { desc: descFn }) => descFn(t.createdAt),
     limit: Math.min(Number(c.req.query("limit") ?? 100), 500),
-    with: { createdBy: { columns: { name: true } } },
   });
+  const withAuthors = await attachAuthorNames(rows);
   return c.json({
-    releases: rows.map((r) => ({ ...withAuthorName(r), channelName: channelById.get(r.channelId) ?? null })),
+    releases: withAuthors.map((r) => ({ ...r, channelName: channelById.get(r.channelId) ?? null })),
   });
 });
 
@@ -181,7 +193,7 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
     );
   }
 
-  const previousRelease = await db.query.releases.findFirst({
+  const previousRelease = await bundlingDb.query.releases.findFirst({
     where: (t, { eq: eqFn }) => eqFn(t.channelId, owned.channel.id),
     orderBy: (t, { desc: descFn }) => descFn(t.label),
   });
@@ -284,11 +296,7 @@ releaseRoutes.get("/releases/:releaseId", async (c) => {
   const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
 
-  const withAuthor = await db.query.releases.findFirst({
-    where: (t, { eq: eqFn }) => eqFn(t.id, owned.release.id),
-    with: { createdBy: { columns: { name: true } } },
-  });
-  return c.json({ release: withAuthor ? withAuthorName(withAuthor) : owned.release });
+  return c.json({ release: await attachAuthorName(owned.release) });
 });
 
 const UpdateReleaseSchema = z.object({
@@ -345,7 +353,7 @@ releaseRoutes.post("/releases/:releaseId/promote", zValidator("json", PromoteRel
   if (!owned) return c.json({ error: "Not found" }, 404);
 
   const { targetChannelId, rolloutPercentage } = c.req.valid("json");
-  const targetChannel = await db.query.channels.findFirst({
+  const targetChannel = await bundlingDb.query.channels.findFirst({
     where: (t, { eq: eqFn }) => eqFn(t.id, targetChannelId),
   });
   if (!targetChannel || targetChannel.appId !== owned.app.id) {
@@ -397,7 +405,7 @@ releaseRoutes.post("/releases/:releaseId/rollback", async (c) => {
     eq(releases.id, owned.release.id),
   );
 
-  await db.insert(deploymentEvents).values({
+  await bundlingDb.insert(deploymentEvents).values({
     releaseId: owned.release.id,
     deviceId: "__server__",
     eventType: "rollback_manual",
@@ -517,13 +525,13 @@ releaseRoutes.get("/releases/:releaseId/analytics", async (c) => {
   const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
 
-  const eventCounts = await db
+  const eventCounts = await bundlingDb
     .select({ eventType: deploymentEvents.eventType, count: sql<number>`count(*)::int` })
     .from(deploymentEvents)
     .where(eq(deploymentEvents.releaseId, owned.release.id))
     .groupBy(deploymentEvents.eventType);
 
-  const adoptionByDay = await db
+  const adoptionByDay = await bundlingDb
     .select({
       day: sql<string>`date_trunc('day', ${deploymentEvents.createdAt})::date::text`,
       count: sql<number>`count(*)::int`,

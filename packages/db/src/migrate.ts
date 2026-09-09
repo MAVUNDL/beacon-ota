@@ -1,65 +1,105 @@
 import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import type { DbDriver } from "./systemClient.js";
+import type { BootstrapDbConfig } from "./bootstrap.js";
 
 /**
- * Applies pending migrations against whichever database `BEACON_DB_DRIVER` selects (default
- * `postgres`, for backwards compatibility with every existing deployment) — mirrors `client.ts`'s
- * own driver switch exactly, since this needs to run migrations against the *same* database the
- * server will actually connect to. Each dialect keeps its own migration history in
- * `migrations/<driver>/` (see each `drizzle.<driver>.config.ts`) — they are genuinely different
- * migration chains, not the same SQL translated three ways, since `drizzle-kit generate` produces
- * dialect-native DDL from each `schema/*.ts` file.
+ * Applies pending migrations against whichever database is targeted, for either database context
+ * (`kind`: `"system"` or `"bundling"` — see `systemClient.ts`/`bundlingClient.ts`). Each
+ * kind+dialect combination keeps its own independent migration history in
+ * `migrations/<kind>/<driver>/` (see the six `drizzle.<kind>.<driver>.config.ts` files) — genuinely
+ * different migration chains, not the same SQL translated six ways, since `drizzle-kit generate`
+ * produces dialect-native DDL from each `schema/<kind>/<driver>.ts` file.
+ *
+ * Exported as `runMigrations()` so both this file's own CLI entrypoint (`pnpm --filter @beacon/db
+ * run migrate:system` / `migrate:bundling`, driven by env vars) AND the setup wizard / "activate a
+ * saved connection" flow (`bundlingClient.ts`'s `activateDatabase()`, driven by whatever the
+ * operator just typed into a form) can run the exact same logic against an explicit target.
  */
 
-const driver = (process.env.BEACON_DB_DRIVER ?? "postgres").trim().toLowerCase();
+export type MigrationKind = "system" | "bundling";
 
 // `new URL(...).pathname` leaves a leading "/" before the drive letter on Windows (e.g.
 // "/C:/Users/...", which isn't a valid filesystem path there) — fileURLToPath handles this
 // correctly on every platform.
-function migrationsFolder(name: string): string {
-  return fileURLToPath(new URL(`../migrations/${name}`, import.meta.url));
+function migrationsFolder(kind: MigrationKind, driver: DbDriver): string {
+  return fileURLToPath(new URL(`../migrations/${kind}/${driver}`, import.meta.url));
 }
 
-async function main() {
+export async function runMigrations(kind: MigrationKind, config: BootstrapDbConfig): Promise<void> {
+  const driver: DbDriver = config.driver;
+
   if (driver === "postgres") {
     const { migrate } = await import("drizzle-orm/postgres-js/migrator");
     const { drizzle } = await import("drizzle-orm/postgres-js");
     const postgres = (await import("postgres")).default;
 
-    const connectionString = process.env.DATABASE_URL ?? "postgres://beacon:beacon@localhost:5432/beacon";
-    console.log(`Running postgres migrations against ${connectionString.replace(/:[^:@]+@/, ":****@")} ...`);
+    const connectionString = config.connectionString ?? "postgres://beacon:beacon@localhost:5432/beacon";
     const sql = postgres(connectionString, { max: 1 });
-    await migrate(drizzle(sql), { migrationsFolder: migrationsFolder("postgres") });
-    await sql.end();
+    try {
+      await migrate(drizzle(sql), { migrationsFolder: migrationsFolder(kind, driver) });
+    } finally {
+      await sql.end();
+    }
   } else if (driver === "mysql") {
     const { migrate } = await import("drizzle-orm/mysql2/migrator");
     const { drizzle } = await import("drizzle-orm/mysql2");
     const mysql = (await import("mysql2/promise")).default;
 
-    const uri = process.env.DATABASE_URL ?? "mysql://beacon:beacon@localhost:3306/beacon";
-    console.log(`Running mysql migrations against ${uri.replace(/:[^:@]+@/, ":****@")} ...`);
+    const uri = config.connectionString ?? "mysql://beacon:beacon@localhost:3306/beacon";
     const connection = await mysql.createConnection(uri);
-    await migrate(drizzle(connection), { migrationsFolder: migrationsFolder("mysql") });
-    await connection.end();
+    try {
+      await migrate(drizzle(connection), { migrationsFolder: migrationsFolder(kind, driver) });
+    } finally {
+      await connection.end();
+    }
   } else if (driver === "sqlite") {
     const { migrate } = await import("drizzle-orm/better-sqlite3/migrator");
     const { drizzle } = await import("drizzle-orm/better-sqlite3");
     const BetterSqlite3 = (await import("better-sqlite3")).default;
 
-    const filePath = process.env.BEACON_SQLITE_PATH ?? "./.beacon-sqlite/beacon.db";
+    const filePath = config.sqlitePath ?? "./.beacon-sqlite/beacon.db";
     if (filePath !== ":memory:") mkdirSync(dirname(filePath), { recursive: true });
-    console.log(`Running sqlite migrations against ${filePath} ...`);
     const sqlite = new BetterSqlite3(filePath);
-    migrate(drizzle(sqlite), { migrationsFolder: migrationsFolder("sqlite") });
-    sqlite.close();
+    try {
+      migrate(drizzle(sqlite), { migrationsFolder: migrationsFolder(kind, driver) });
+    } finally {
+      sqlite.close();
+    }
   } else {
-    throw new Error(`Unknown BEACON_DB_DRIVER "${driver}" — expected "postgres", "mysql", or "sqlite".`);
+    throw new Error(`Unknown driver "${driver}" — expected "postgres", "mysql", or "sqlite".`);
   }
+}
+
+async function main() {
+  const kind = (process.argv[2] ?? "").trim() as MigrationKind;
+  if (kind !== "system" && kind !== "bundling") {
+    throw new Error('Usage: tsx src/migrate.ts <system|bundling> — e.g. `pnpm --filter @beacon/db run migrate:system`');
+  }
+  const driver = (process.env.BEACON_DB_DRIVER ?? "postgres").trim().toLowerCase() as DbDriver;
+  const bundlingDriver = (process.env.BEACON_BUNDLING_DB_DRIVER ?? driver).trim().toLowerCase() as DbDriver;
+  const effectiveDriver = kind === "system" ? driver : bundlingDriver;
+
+  const config: BootstrapDbConfig =
+    effectiveDriver === "sqlite"
+      ? { driver: effectiveDriver, sqlitePath: kind === "system" ? process.env.BEACON_SQLITE_PATH : (process.env.BEACON_BUNDLING_SQLITE_PATH ?? process.env.BEACON_SQLITE_PATH) }
+      : {
+          driver: effectiveDriver,
+          connectionString: kind === "system" ? process.env.DATABASE_URL : (process.env.BEACON_BUNDLING_DATABASE_URL ?? process.env.DATABASE_URL),
+        };
+
+  const target =
+    effectiveDriver === "sqlite" ? (config.sqlitePath ?? "./.beacon-sqlite/beacon.db") : (config.connectionString ?? "(default)").replace(/:[^:@]+@/, ":****@");
+  console.log(`Running ${kind} ${effectiveDriver} migrations against ${target} ...`);
+  await runMigrations(kind, config);
   console.log("Migrations complete.");
 }
 
-main().catch((err) => {
-  console.error("Migration failed:", err);
-  process.exit(1);
-});
+const isMainModule = process.argv[1] != null && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMainModule) {
+  main().catch((err) => {
+    console.error("Migration failed:", err);
+    process.exit(1);
+  });
+}

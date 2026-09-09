@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { db, eq, insertReturning, qaTestSessions, updateReturning } from "@beacon/db";
+import { bundlingDb, eq, insertReturning, qaTestSessions, updateReturning } from "@beacon/db";
 
 type QaTestSessionRow = typeof qaTestSessions.$inferSelect;
 
@@ -17,11 +17,11 @@ type QaTestSessionRow = typeof qaTestSessions.$inferSelect;
 export const qaSessionRoutes = new Hono();
 
 async function assertReleaseOwnedByOrg(releaseId: string, orgId: string) {
-  const release = await db.query.releases.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, releaseId) });
+  const release = await bundlingDb.query.releases.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, releaseId) });
   if (!release) return null;
-  const channel = await db.query.channels.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, release.channelId) });
+  const channel = await bundlingDb.query.channels.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, release.channelId) });
   if (!channel) return null;
-  const app = await db.query.apps.findFirst({
+  const app = await bundlingDb.query.apps.findFirst({
     where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, channel.appId), eqFn(t.orgId, orgId)),
   });
   if (!app) return null;
@@ -32,7 +32,7 @@ qaSessionRoutes.get("/releases/:releaseId/qa-sessions", async (c) => {
   const release = await assertReleaseOwnedByOrg(c.req.param("releaseId"), c.get("orgId"));
   if (!release) return c.json({ error: "Not found" }, 404);
 
-  const sessions = await db.query.qaTestSessions.findMany({
+  const sessions = await bundlingDb.query.qaTestSessions.findMany({
     where: (t, { eq: eqFn }) => eqFn(t.releaseId, release.id),
     orderBy: (t, { desc }) => desc(t.createdAt),
   });
@@ -63,7 +63,7 @@ const UpdateQaSessionSchema = z.object({
 });
 
 qaSessionRoutes.patch("/qa-sessions/:sessionId", zValidator("json", UpdateQaSessionSchema), async (c) => {
-  const session = await db.query.qaTestSessions.findFirst({
+  const session = await bundlingDb.query.qaTestSessions.findFirst({
     where: (t, { eq: eqFn }) => eqFn(t.id, c.req.param("sessionId")),
   });
   if (!session) return c.json({ error: "Not found" }, 404);

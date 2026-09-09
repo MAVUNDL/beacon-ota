@@ -3,16 +3,19 @@ import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import {
   and,
-  db,
+  bundlingDb,
   apps,
   channels,
-  apiKeys as apiKeysTable,
   appMembers,
   deleteAndCheck,
   eq,
   insertReturning,
   updateReturning,
   upsertReturning,
+  systemDb,
+  apiKeys as apiKeysTable,
+  systemInsertReturning,
+  systemUpdateReturning,
 } from "@beacon/db";
 import { generateSigningKeyPair } from "@beacon/core";
 import { PlatformEnum } from "@beacon/shared";
@@ -33,7 +36,7 @@ type AppMemberRow = typeof appMembers.$inferSelect;
 
 appsRoutes.get("/", async (c) => {
   const orgId = c.get("orgId");
-  const rows = await db.query.apps.findMany({ where: (t, { eq: eqFn }) => eqFn(t.orgId, orgId) });
+  const rows = await bundlingDb.query.apps.findMany({ where: (t, { eq: eqFn }) => eqFn(t.orgId, orgId) });
   // FIX: this previously returned raw rows, including `signingPrivateKeyEncrypted` — an
   // org member's browser had no reason to ever receive that blob. GET /:appId and POST / already
   // stripped it; this list endpoint just hadn't been kept in sync. Found via a real API
@@ -56,7 +59,7 @@ appsRoutes.post("/", zValidator("json", CreateAppSchema), async (c) => {
   const orgId = c.get("orgId");
   const body = c.req.valid("json");
 
-  const existing = await db.query.apps.findFirst({
+  const existing = await bundlingDb.query.apps.findFirst({
     where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.orgId, orgId), eqFn(t.slug, body.slug)),
   });
   if (existing) return c.json({ error: "An app with that slug already exists" }, 409);
@@ -76,7 +79,7 @@ appsRoutes.post("/", zValidator("json", CreateAppSchema), async (c) => {
   });
 
   // Seed the two channels every app starts with.
-  await db.insert(channels).values([
+  await bundlingDb.insert(channels).values([
     { appId: app.id, name: "production" },
     { appId: app.id, name: "staging" },
   ]);
@@ -87,7 +90,7 @@ appsRoutes.post("/", zValidator("json", CreateAppSchema), async (c) => {
 
 appsRoutes.get("/:appId", async (c) => {
   const orgId = c.get("orgId");
-  const app = await db.query.apps.findFirst({
+  const app = await bundlingDb.query.apps.findFirst({
     where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, c.req.param("appId")), eqFn(t.orgId, orgId)),
   });
   if (!app) return c.json({ error: "Not found" }, 404);
@@ -158,7 +161,7 @@ appsRoutes.patch("/:appId/auto-rollback-config", zValidator("json", AutoRollback
 // ---------------------------------------------------------------------------
 
 appsRoutes.get("/:appId/channels", async (c) => {
-  const rows = await db.query.channels.findMany({
+  const rows = await bundlingDb.query.channels.findMany({
     where: (t, { eq: eqFn }) => eqFn(t.appId, c.req.param("appId")),
     orderBy: (t, { asc }) => asc(t.name),
   });
@@ -175,8 +178,9 @@ appsRoutes.post("/:appId/channels", zValidator("json", CreateChannelSchema), asy
 const UpdateChannelSchema = z.object({ requireApproval: z.boolean() });
 
 // Gates every future release created in this channel behind a second teammate's approval — see
-// releaseStatusEnum's "pending_approval" comment in packages/db/src/schema.ts. Doesn't touch
-// releases that already exist; only affects what happens the next time someone deploys here.
+// releaseStatusEnum's "pending_approval" comment in packages/db/src/schema/bundling/postgres.ts.
+// Doesn't touch releases that already exist; only affects what happens the next time someone
+// deploys here.
 appsRoutes.patch("/:appId/channels/:channelId", zValidator("json", UpdateChannelSchema), async (c) => {
   const updated = await updateReturning<ChannelRow>(
     channels,
@@ -204,7 +208,7 @@ appsRoutes.patch("/:appId/channels/:channelId", zValidator("json", UpdateChannel
 
 appsRoutes.get("/:appId/devices", async (c) => {
   const limit = Math.min(Number(c.req.query("limit") ?? 50), 200);
-  const rows = await db.query.devices.findMany({
+  const rows = await bundlingDb.query.devices.findMany({
     where: (t, { eq: eqFn }) => eqFn(t.appId, c.req.param("appId")),
     orderBy: (t, { desc: descFn }) => descFn(t.lastSeenAt),
     limit,
@@ -213,12 +217,16 @@ appsRoutes.get("/:appId/devices", async (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// API keys (device-facing credentials, scoped to the org)
+// API keys (device-facing credentials, scoped to the org) — live in the **System** DB, not the
+// Bundling DB, alongside everything else that's about who/what can authenticate (orgs, users, the
+// credential vault) — see `packages/db/src/schema/system/postgres.ts`'s doc comment. What they
+// authenticate *to* (check-for-update, report-status) is bundling data, but the key record itself
+// is access-control, not release data.
 // ---------------------------------------------------------------------------
 
 appsRoutes.get("/:appId/api-keys", async (c) => {
   const orgId = c.get("orgId");
-  const rows = await db.query.apiKeys.findMany({
+  const rows = await systemDb.query.apiKeys.findMany({
     where: (t, { eq: eqFn }) => eqFn(t.orgId, orgId),
     orderBy: (t, { desc: descFn }) => descFn(t.createdAt),
   });
@@ -231,7 +239,7 @@ appsRoutes.post("/:appId/api-keys", zValidator("json", CreateApiKeySchema), asyn
   const orgId = c.get("orgId");
   const { fullKey, prefix, hash } = generateApiKey();
 
-  const row = await insertReturning<ApiKeyRow>(apiKeysTable, { orgId, name: c.req.valid("json").name, keyPrefix: prefix, keyHash: hash });
+  const row = await systemInsertReturning<ApiKeyRow>(apiKeysTable, { orgId, name: c.req.valid("json").name, keyPrefix: prefix, keyHash: hash });
 
   // The full key is only ever returned once — the server never stores or shows it again.
   const { keyHash: _omit, ...safeRow } = row;
@@ -240,7 +248,7 @@ appsRoutes.post("/:appId/api-keys", zValidator("json", CreateApiKeySchema), asyn
 
 appsRoutes.delete("/api-keys/:keyId", async (c) => {
   const orgId = c.get("orgId");
-  const updated = await updateReturning<ApiKeyRow>(
+  const updated = await systemUpdateReturning<ApiKeyRow>(
     apiKeysTable,
     { revokedAt: new Date() },
     and(eq(apiKeysTable.id, c.req.param("keyId")), eq(apiKeysTable.orgId, orgId)),
@@ -252,13 +260,18 @@ appsRoutes.delete("/api-keys/:keyId", async (c) => {
 // ---------------------------------------------------------------------------
 // Per-app members — additive to a user's org-wide role, not a replacement for it. Lets an org
 // running multiple apps for different teams grant access to one specific app without making
-// someone an org-wide admin. See `packages/db/src/schema.ts`'s `appMembers` comment. Every route
-// here still gates on `orgId` first (via `loadOwnedApp` below) — app membership can only ever
-// narrow an existing org member's access, never grant access across orgs.
+// someone an org-wide admin. See `packages/db/src/schema/bundling/postgres.ts`'s `appMembers`
+// comment. Every route here still gates on `orgId` first (via `loadOwnedApp` below) — app
+// membership can only ever narrow an existing org member's access, never grant access across orgs.
+//
+// `appMembers` lives in the Bundling DB (it's per-app), but `userId` is a soft reference to a
+// System DB `users.id` — the two databases can't share a real foreign key, so name/email are
+// looked up with a separate System DB query and merged in application code below, rather than a
+// single relational `with: { user: {...} } }` query like this used to be able to do.
 // ---------------------------------------------------------------------------
 
 async function loadOwnedApp(appId: string, orgId: string) {
-  return db.query.apps.findFirst({
+  return bundlingDb.query.apps.findFirst({
     where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, appId), eqFn(t.orgId, orgId)),
   });
 }
@@ -267,11 +280,13 @@ appsRoutes.get("/:appId/members", async (c) => {
   const app = await loadOwnedApp(c.req.param("appId"), c.get("orgId"));
   if (!app) return c.json({ error: "Not found" }, 404);
 
-  const rows = await db.query.appMembers.findMany({
-    where: (t, { eq: eqFn }) => eqFn(t.appId, app.id),
-    with: { user: { columns: { id: true, name: true, email: true } } },
-  });
-  const members = rows.map(({ user, ...m }) => ({ ...m, name: user.name, email: user.email }));
+  const rows = await bundlingDb.query.appMembers.findMany({ where: (t, { eq: eqFn }) => eqFn(t.appId, app.id) });
+  const userIds = [...new Set(rows.map((r) => r.userId))];
+  const memberUsers = userIds.length
+    ? await systemDb.query.users.findMany({ where: (t, { inArray }) => inArray(t.id, userIds), columns: { id: true, name: true, email: true } })
+    : [];
+  const userById = new Map(memberUsers.map((u) => [u.id, u]));
+  const members = rows.map((m) => ({ ...m, name: userById.get(m.userId)?.name ?? null, email: userById.get(m.userId)?.email ?? null }));
   return c.json({ members });
 });
 
@@ -288,8 +303,9 @@ appsRoutes.post("/:appId/members", zValidator("json", AddAppMemberSchema), async
   const { userId, role } = c.req.valid("json");
   // Must already be a member of the SAME org — this endpoint narrows an existing org member's
   // access to one app, it is not a way to invite someone who has never signed up at all (that's
-  // `POST /orgs/me/members`, which actually creates the account).
-  const targetUser = await db.query.users.findFirst({
+  // `POST /orgs/me/members`, which actually creates the account). System DB lookup — see file doc
+  // comment above.
+  const targetUser = await systemDb.query.users.findFirst({
     where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, userId), eqFn(t.orgId, orgId)),
   });
   if (!targetUser) return c.json({ error: "No such user in this organization" }, 404);
@@ -297,7 +313,7 @@ appsRoutes.post("/:appId/members", zValidator("json", AddAppMemberSchema), async
   const member = await upsertReturning<AppMemberRow>(
     appMembers,
     () =>
-      db.query.appMembers.findFirst({
+      bundlingDb.query.appMembers.findFirst({
         where: (t, { and: andFn, eq: eqFn }) => andFn(eqFn(t.appId, app.id), eqFn(t.userId, userId)),
       }),
     { appId: app.id, userId, role },

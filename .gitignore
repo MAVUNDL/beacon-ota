@@ -19,6 +19,8 @@ android/app/build/
 .beacon-storage/
 .beacon-sqlite/
 .beacon-sqlite-test/
+.beacon-sqlite-verify/
+.beacon/
 *.db
 *.db-journal
 *.db-wal

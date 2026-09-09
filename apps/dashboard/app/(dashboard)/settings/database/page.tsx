@@ -33,13 +33,14 @@ const ConnectSchema = z.object({
 type TestResult = { ok: true; message: string } | { ok: false; reason: string } | null;
 
 /**
- * "Connect Database" tests and saves a connection into the encrypted credential vault — real,
- * live, working. What it deliberately does NOT do is switch which database this running server
- * uses: that's a boot-time choice a running process can't safely hot-swap (the dashboard you're
- * looking at is itself served by a connection to whichever database is currently active — see
- * packages/db/src/client.ts's doc comment). Saving a tested connection here means it's ready and
- * encrypted at rest, but making it the *active* one still needs the environment variables shown
- * after saving, plus a restart — the same real workflow every self-hosted app with this shape uses.
+ * "Connect Database" tests and saves a **Bundling DB** candidate into the encrypted credential
+ * vault — real, live, working. This is deliberately never about the System DB (auth, orgs — this
+ * server's own control plane): that stays a fixed, boot-time deployment detail, because nothing
+ * about it needs to change while the server runs. Saving a tested connection here means it's
+ * ready and encrypted at rest; hitting "Activate" on it (in the list below) is what actually tests
+ * it again, migrates it, and swaps the server's live connection over — no restart needed, see
+ * `packages/db/src/bundlingClient.ts`'s doc comment for why that's safe here in a way it isn't for
+ * the System DB.
  */
 function ConnectDatabaseForm({ onSaved }: { onSaved: () => void }) {
   const [testResult, setTestResult] = React.useState<TestResult>(null);
@@ -198,10 +199,12 @@ function ConnectDatabaseForm({ onSaved }: { onSaved: () => void }) {
   );
 }
 
-function SavedConnections() {
+function SavedConnections({ onActivated }: { onActivated: () => void }) {
   const { data, isLoading, refetch } = useApiQuery(() => api.credentials.database.list(), []);
   const [removeTarget, setRemoveTarget] = React.useState<{ id: string; name: string } | null>(null);
   const [isRemoving, setIsRemoving] = React.useState(false);
+  const [activateTarget, setActivateTarget] = React.useState<{ id: string; name: string } | null>(null);
+  const [isActivating, setIsActivating] = React.useState(false);
 
   async function confirmRemove() {
     if (!removeTarget) return;
@@ -215,6 +218,21 @@ function SavedConnections() {
       toast.error(err instanceof ApiError ? err.message : "Could not remove connection");
     } finally {
       setIsRemoving(false);
+    }
+  }
+
+  async function confirmActivate() {
+    if (!activateTarget) return;
+    setIsActivating(true);
+    try {
+      await api.credentials.database.activate(activateTarget.id);
+      toast.success(`"${activateTarget.name}" is now the active Bundling DB — migrated and live, no restart needed`);
+      setActivateTarget(null);
+      onActivated();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not activate this connection");
+    } finally {
+      setIsActivating(false);
     }
   }
 
@@ -252,7 +270,10 @@ function SavedConnections() {
                   </TableCell>
                   <TableCell className="text-muted-foreground text-sm">{cred.createdByName ?? "—"}</TableCell>
                   <TableCell className="text-muted-foreground text-sm">{formatDateTime(cred.createdAt)}</TableCell>
-                  <TableCell className="text-right">
+                  <TableCell className="flex justify-end gap-1 text-right">
+                    <Button variant="outline" size="sm" onClick={() => setActivateTarget({ id: cred.id, name: cred.name })}>
+                      Activate
+                    </Button>
                     <Button variant="ghost" size="sm" onClick={() => setRemoveTarget({ id: cred.id, name: cred.name })}>
                       <Trash2 /> Remove
                     </Button>
@@ -273,6 +294,16 @@ function SavedConnections() {
         destructive
         isLoading={isRemoving}
         onConfirm={confirmRemove}
+      />
+
+      <ConfirmDialog
+        open={!!activateTarget}
+        onOpenChange={(open) => !open && setActivateTarget(null)}
+        title={`Activate "${activateTarget?.name}"?`}
+        description="Tests it again, runs any pending migrations, and swaps the server's live Bundling DB connection to it immediately — no restart. Existing apps/releases/devices will come from this database from now on."
+        confirmLabel="Activate"
+        isLoading={isActivating}
+        onConfirm={confirmActivate}
       />
     </Card>
   );
@@ -363,6 +394,10 @@ export default function DatabaseSettingsPage() {
 
   const { data: health, isLoading: healthLoading } = useApiQuery(() => api.system.health(), []);
   const [connectionsKey, setConnectionsKey] = React.useState(0);
+  // Bumped on activation too, so the Schema/Migrations tabs re-fetch against whichever Bundling DB
+  // just became active instead of showing a stale snapshot of the one before it.
+  const [bundlingEpoch, setBundlingEpoch] = React.useState(0);
+  const refreshAfterActivate = React.useCallback(() => setBundlingEpoch((e) => e + 1), []);
 
   return (
     <div className="grid gap-6">
@@ -377,13 +412,19 @@ export default function DatabaseSettingsPage() {
         <Skeleton className="h-16" />
       ) : health ? (
         <Card>
-          <CardContent className="flex flex-wrap items-center gap-3 py-4">
-            <DatabaseIcon className="text-muted-foreground size-4" />
-            <span className="text-sm">This server is currently running on</span>
-            <Badge variant="success">{DRIVER_LABEL[health.dbDriver] ?? health.dbDriver}</Badge>
-            <span className="text-muted-foreground text-xs">
-              (boot-time setting — see the Connections tab to switch)
-            </span>
+          <CardContent className="grid gap-2 py-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <DatabaseIcon className="text-muted-foreground size-4" />
+              <span className="text-sm">System DB (auth, orgs — fixed at deploy time)</span>
+              <Badge variant="outline">{DRIVER_LABEL[health.dbDriver] ?? health.dbDriver}</Badge>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <DatabaseIcon className="text-muted-foreground size-4" />
+              <span className="text-sm">Bundling DB (apps, releases — connect below)</span>
+              <Badge variant={health.bundlingConfigured ? "success" : "destructive"}>
+                {health.bundlingConfigured ? (DRIVER_LABEL[health.bundlingDriver] ?? health.bundlingDriver) : "Not connected"}
+              </Badge>
+            </div>
           </CardContent>
         </Card>
       ) : null}
@@ -399,36 +440,33 @@ export default function DatabaseSettingsPage() {
           <ConnectDatabaseForm onSaved={() => setConnectionsKey((k) => k + 1)} />
           <div key={connectionsKey}>
             <h2 className="mb-2 text-sm font-medium">Saved connections</h2>
-            <SavedConnections />
+            <SavedConnections onActivated={refreshAfterActivate} />
           </div>
           <Card>
             <CardContent className="text-muted-foreground grid gap-2 py-4 text-sm">
               <p>
-                Saving a connection here tests it and stores it <span className="text-foreground font-medium">encrypted at rest</span> —
-                it does not switch the server's active database. A running server can&apos;t safely hot-swap its own
-                connection pool (this dashboard is itself served by whichever database is currently active), so making
-                a saved connection the active one still needs:
+                Every connection here is a candidate <span className="text-foreground font-medium">Bundling DB</span> — where
+                apps, releases, and device data live. Saving one tests it and stores it{" "}
+                <span className="text-foreground font-medium">encrypted at rest</span>; hitting{" "}
+                <span className="text-foreground font-medium">Activate</span> tests it again, runs any pending migrations, and
+                swaps the server&apos;s live connection to it — immediately, no restart.
               </p>
-              <ol className="list-decimal gap-1 pl-5">
-                <li>
-                  Set <code className="font-mono text-xs">BEACON_DB_DRIVER</code> and{" "}
-                  <code className="font-mono text-xs">DATABASE_URL</code> (or{" "}
-                  <code className="font-mono text-xs">BEACON_SQLITE_PATH</code>) in the server&apos;s environment.
-                </li>
-                <li>
-                  Run <code className="font-mono text-xs">pnpm --filter @beacon/db run migrate</code> against it.
-                </li>
-                <li>Restart the server.</li>
-              </ol>
+              <p>
+                The <span className="text-foreground font-medium">System DB</span> above (auth, orgs, this vault itself) is
+                different: it&apos;s a fixed, boot-time deployment detail (
+                <code className="font-mono text-xs">BEACON_DB_DRIVER</code>/<code className="font-mono text-xs">DATABASE_URL</code>),
+                the same as it&apos;s always been — nothing about it needs to change while the server runs, so there&apos;s no
+                Activate button for it.
+              </p>
             </CardContent>
           </Card>
         </TabsContent>
 
-        <TabsContent value="schema">
+        <TabsContent value="schema" key={`schema-${bundlingEpoch}`}>
           <SchemaBrowser />
         </TabsContent>
 
-        <TabsContent value="migrations">
+        <TabsContent value="migrations" key={`migrations-${bundlingEpoch}`}>
           <MigrationsHistory />
         </TabsContent>
       </Tabs>

@@ -1,4 +1,4 @@
-import { db, eq, releases } from "@beacon/db";
+import { bundlingDb, eq, releases } from "@beacon/db";
 import { computeRampedPercentage, isRampComplete } from "@beacon/core";
 
 /**
@@ -35,7 +35,7 @@ export const CLEARED_RAMP_FIELDS = {
 } as const;
 
 export async function runRolloutRampTick(now: Date = new Date()): Promise<void> {
-  const ramping = await db.query.releases.findMany({
+  const ramping = await bundlingDb.query.releases.findMany({
     where: (t, { isNotNull: isNotNullFn }) => isNotNullFn(t.rampStartedAt),
   });
 
@@ -52,7 +52,7 @@ export async function runRolloutRampTick(now: Date = new Date()): Promise<void> 
     // from "active" since the ramp started; if so, cancel the ramp instead of computing (and
     // persisting) a new percentage for a release nobody wants climbing anymore.
     if (release.status !== "active") {
-      await db.update(releases).set(CLEARED_RAMP_FIELDS).where(eq(releases.id, release.id));
+      await bundlingDb.update(releases).set(CLEARED_RAMP_FIELDS).where(eq(releases.id, release.id));
       continue;
     }
 
@@ -65,7 +65,7 @@ export async function runRolloutRampTick(now: Date = new Date()): Promise<void> 
     const nextPercentage = computeRampedPercentage(ramp, now);
     const complete = isRampComplete(ramp, now);
 
-    await db
+    await bundlingDb
       .update(releases)
       .set({
         rolloutPercentage: nextPercentage,

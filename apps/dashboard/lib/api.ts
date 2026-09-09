@@ -161,20 +161,36 @@ export const api = {
       const origin = API_BASE_URL.replace(/\/api\/v1\/?$/, "");
       const res = await fetch(`${origin}/health`);
       if (!res.ok) throw new ApiError(`Health check failed (${res.status})`, res.status);
-      return res.json() as Promise<{ ok: boolean; service: string; dbDriver: "postgres" | "mysql" | "sqlite" }>;
+      return res.json() as Promise<{
+        ok: boolean;
+        service: string;
+        dbDriver: "postgres" | "mysql" | "sqlite";
+        bundlingDriver: "postgres" | "mysql" | "sqlite";
+        bundlingConfigured: boolean;
+      }>;
     },
-    // Live introspection of the actual running database — not generated from source, read back
-    // from the database's own catalog. See packages/server/src/lib/systemIntrospection.ts.
+    // Live introspection of the actual running **Bundling** DB — not generated from source, read
+    // back from the database's own catalog. See packages/server/src/lib/systemIntrospection.ts.
     schema: () =>
       request<{ tables: { name: string; columns: { name: string; type: string; nullable: boolean }[] }[] }>("/system/schema"),
     migrations: () => request<{ migrations: { hash: string; createdAt: string | null }[] }>("/system/migrations"),
   },
 
-  // A generic, encrypted-at-rest credential vault (see packages/db/src/schema/postgres.ts's
+  // Unauthenticated on purpose — a brand new install has no org/user rows yet, so there's no
+  // session to check. See packages/server/src/routes/setup.ts's doc comment.
+  setup: {
+    status: () => request<{ configured: boolean }>("/setup/status"),
+    connect: (body: { driver: "postgres" | "mysql" | "sqlite"; connectionString: string }) =>
+      request<{ configured: true }>("/setup/connect", { method: "POST", json: body }),
+  },
+
+  // A generic, encrypted-at-rest credential vault (see packages/db/src/schema/system/postgres.ts's
   // `credentials` table doc comment) — today only `database` kind is implemented, but the shape
-  // is deliberately reusable for whatever the next integration needs to store a secret for.
-  // Saving a connection here never makes the running server switch to it — see the "Database"
-  // settings page and packages/db/src/client.ts's doc comment for why that's a boot-time choice.
+  // is deliberately reusable for whatever the next integration needs to store a secret for. Every
+  // saved connection here is a candidate **Bundling DB** — the database this server's own System
+  // DB (auth, orgs) lives in is a fixed, boot-time deployment detail, never something a saved
+  // credential can switch. "Save" alone doesn't make the server use it; "Activate" does — see
+  // packages/db/src/bundlingClient.ts's doc comment for why that's safe to do without a restart.
   credentials: {
     database: {
       list: () =>
@@ -193,6 +209,8 @@ export const api = {
         }),
       remove: (credentialId: string) =>
         request<{ deleted: true }>(`/credentials/database/${credentialId}`, { method: "DELETE" }),
+      activate: (credentialId: string) =>
+        request<{ activated: true }>(`/credentials/database/${credentialId}/activate`, { method: "POST" }),
     },
   },
 

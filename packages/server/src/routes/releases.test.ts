@@ -19,7 +19,7 @@
  */
 import http from "node:http";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { closeDb, db, eq, organizations } from "@beacon/db";
+import { apps, bundlingDb, closeBundlingDb, closeSystemDb, eq, organizations, systemDb } from "@beacon/db";
 import { app } from "../index.js";
 import { runRolloutRampTick } from "../lib/rolloutRampScheduler.js";
 import { runScheduledReleaseTick } from "../lib/scheduledReleaseScheduler.js";
@@ -127,12 +127,18 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
   });
 
   afterAll(async () => {
-    // Deleting the org cascades through users/apps/channels/releases/deploymentEvents (see
-    // packages/db/src/schema.ts's `onDelete: "cascade"` chain) — nothing else to clean up by hand.
-    // The org has no DELETE route (deliberately — this isn't a real product operation), so this
-    // goes straight to the DB rather than through the API.
-    await db.delete(organizations).where(eq(organizations.id, ctx.orgId));
-    await closeDb();
+    // Two separate databases now (System: orgs/users; Bundling: apps/channels/releases/...) with
+    // no real foreign key between them, so cleanup is two deletes, not one cascade. Deleting every
+    // Bundling DB app with this org's id cascades through channels/releases/deploymentEvents/
+    // devices/appMembers/qaTestSessions/rolloutRules (real same-DB FKs — see
+    // `schema/bundling/postgres.ts`) and covers every app this test file created, not just
+    // `ctx.appId` — several tests create their own extra apps for isolation. The org has no DELETE
+    // route (deliberately — this isn't a real product operation), so this goes straight to the DB
+    // rather than through the API.
+    await bundlingDb.delete(apps).where(eq(apps.orgId, ctx.orgId));
+    await systemDb.delete(organizations).where(eq(organizations.id, ctx.orgId));
+    await closeBundlingDb();
+    await closeSystemDb();
   });
 
   it("creates a release with no diff (nothing to diff against yet)", async () => {
@@ -1236,6 +1242,13 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
       token: ctx.token,
       body: JSON.stringify({ requireApproval: true }),
     });
+    // A hair's-width delay before undoing the gate — `createdAt` is millisecond-precision (see
+    // schema.ts's shared timestamp doc comments), and these two PATCHes plus their audit writes can
+    // otherwise land in the same millisecond against a genuinely fast local backend (SQLite
+    // in-process, no network round trip), making "newest first" ordering below ambiguous between
+    // ties. This isn't a real product concern — a human toggling a setting twice is never actually
+    // this fast — just test determinism against every dialect this suite runs against.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     // Undo that gate immediately — this test's shared production channel is reused by every other
     // test in this file, and leaving requireApproval on would break every one of them.
     await jsonRequest(`/api/v1/apps/${ctx.appId}/channels/${ctx.productionChannelId}`, {

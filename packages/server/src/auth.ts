@@ -2,7 +2,7 @@ import { randomBytes, scryptSync, timingSafeEqual, createHash } from "node:crypt
 import { SignJWT, jwtVerify } from "jose";
 import type { Context, Next } from "hono";
 import { env } from "./env.js";
-import { db, apiKeys as apiKeysTable, eq } from "@beacon/db";
+import { systemDb, apiKeys as apiKeysTable, eq } from "@beacon/db";
 
 const secretKey = new TextEncoder().encode(env.JWT_SECRET);
 
@@ -95,12 +95,12 @@ export async function requireApiKey(c: Context, next: Next) {
   if (!key) return c.json({ error: "Missing X-Beacon-Key header" }, 401);
 
   const hash = hashApiKey(key);
-  const row = await db.query.apiKeys.findFirst({
+  const row = await systemDb.query.apiKeys.findFirst({
     where: (t, { eq: eqFn, isNull, and }) => and(eqFn(t.keyHash, hash), isNull(t.revokedAt)),
   });
   if (!row) return c.json({ error: "Invalid or revoked API key" }, 401);
 
-  await db.update(apiKeysTable).set({ lastUsedAt: new Date() }).where(eq(apiKeysTable.id, row.id));
+  await systemDb.update(apiKeysTable).set({ lastUsedAt: new Date() }).where(eq(apiKeysTable.id, row.id));
 
   c.set("orgId", row.orgId);
   await next();

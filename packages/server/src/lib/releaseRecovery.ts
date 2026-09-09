@@ -1,4 +1,4 @@
-import { db, insertReturning, releases } from "@beacon/db";
+import { bundlingDb, insertReturning, releases } from "@beacon/db";
 import { createBundleDiff, sha256Hex } from "@beacon/core";
 import { storage } from "./storage.js";
 
@@ -49,7 +49,7 @@ export async function copyReleaseIntoChannel(
   const sourceBundle = await storage.download(`${appId}/${source.channelId}/${source.label}/bundle.js`);
   const bundleHash = sha256Hex(sourceBundle);
 
-  const previousInTarget = await db.query.releases.findFirst({
+  const previousInTarget = await bundlingDb.query.releases.findFirst({
     where: (t, { eq: eqFn }) => eqFn(t.channelId, targetChannelId),
     orderBy: (t, { desc: descFn }) => descFn(t.label),
   });
@@ -125,7 +125,7 @@ export async function autoHealRollback(
   rolledBack: Pick<ReleaseRow, "id" | "label">,
   createdByUserId: string | null,
 ): Promise<ReleaseRow | null> {
-  const lastGood = await db.query.releases.findFirst({
+  const lastGood = await bundlingDb.query.releases.findFirst({
     where: (t, { and: andFn, eq: eqFn, lt, ne }) =>
       andFn(eqFn(t.channelId, channelId), eqFn(t.status, "active"), lt(t.label, rolledBack.label), ne(t.id, rolledBack.id)),
     orderBy: (t, { desc: descFn }) => descFn(t.label),

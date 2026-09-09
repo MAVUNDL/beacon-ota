@@ -1,4 +1,4 @@
-import { db, auditLog } from "@beacon/db";
+import { bundlingDb, auditLog, systemDb } from "@beacon/db";
 
 /**
  * "Who did what, when" — the moment more than one person can touch a Beacon org, "an operator
@@ -11,6 +11,13 @@ import { db, auditLog } from "@beacon/db";
  * initiated action (a crash-triggered auto-rollback, a scheduled release activating itself) is
  * told apart from a human clicking a button. Never infer "system" from a missing session; pass it
  * explicitly at each call site so it can't be forgotten silently.
+ *
+ * `audit_log` lives in the Bundling DB (it's about what happened to an app's releases), but
+ * `actorUserId` is a soft reference to a System DB `users.id` — the two databases can't share a
+ * real foreign key, and drizzle's relational query API can't join across them either, so
+ * `listAuditLog` below does the actor-name lookup as a second, separate query against the System
+ * DB and merges it in application code, rather than a single `with: { actor: ... }` query like it
+ * used to be able to do back when both tables lived in one schema.
  */
 
 export type AuditAction =
@@ -42,7 +49,7 @@ export interface RecordAuditEventInput {
  *  logged, not thrown, for exactly that reason. */
 export async function recordAuditEvent(input: RecordAuditEventInput): Promise<void> {
   try {
-    await db.insert(auditLog).values({
+    await bundlingDb.insert(auditLog).values({
       orgId: input.orgId,
       appId: input.appId,
       actorUserId: input.actorUserId,
@@ -68,19 +75,30 @@ export interface AuditLogEntry {
 
 /** Newest first, capped — see the route's own limit clamp for the real ceiling. */
 export async function listAuditLog(appId: string, limit: number): Promise<AuditLogEntry[]> {
-  const rows = await db.query.auditLog.findMany({
+  const rows = await bundlingDb.query.auditLog.findMany({
     where: (t, { eq: eqFn }) => eqFn(t.appId, appId),
     orderBy: (t, { desc: descFn }) => descFn(t.createdAt),
     limit,
-    with: { actor: { columns: { name: true } } },
   });
+
+  // Second query, System DB — see module doc comment for why this can't be a single relational
+  // query anymore. `Set` de-dupes: most rows in one page share the same handful of actors.
+  const actorIds = [...new Set(rows.map((r) => r.actorUserId).filter((id): id is string => id !== null))];
+  const actors = actorIds.length
+    ? await systemDb.query.users.findMany({
+        where: (t, { inArray }) => inArray(t.id, actorIds),
+        columns: { id: true, name: true },
+      })
+    : [];
+  const actorNameById = new Map(actors.map((a) => [a.id, a.name]));
+
   return rows.map((r) => ({
     id: r.id,
     action: r.action,
     targetType: r.targetType,
     targetId: r.targetId,
     metadata: r.metadata,
-    actorName: r.actor?.name ?? null,
+    actorName: r.actorUserId ? (actorNameById.get(r.actorUserId) ?? null) : null,
     createdAt: r.createdAt,
   }));
 }

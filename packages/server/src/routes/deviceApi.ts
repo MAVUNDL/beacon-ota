@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
-import { and, db, devices, releases, deploymentEvents, eq, updateReturning, upsertReturning } from "@beacon/db";
+import { and, bundlingDb, devices, releases, deploymentEvents, eq, systemDb, updateReturning, upsertReturning } from "@beacon/db";
 import { CheckForUpdateRequestSchema, ReportStatusRequestSchema } from "@beacon/shared";
 import { isReleaseAvailableToDevice, matchesRange, shouldAutoRollback } from "@beacon/core";
 import { autoHealRollback } from "../lib/releaseRecovery.js";
@@ -25,12 +25,12 @@ deviceApiRoutes.post("/check-for-update", zValidator("json", CheckForUpdateReque
   const orgId = c.get("orgId");
   const body = c.req.valid("json");
 
-  const app = await db.query.apps.findFirst({
+  const app = await bundlingDb.query.apps.findFirst({
     where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, body.appId), eqFn(t.orgId, orgId)),
   });
   if (!app) return c.json({ error: "App not found" }, 404);
 
-  const channel = await db.query.channels.findFirst({
+  const channel = await bundlingDb.query.channels.findFirst({
     where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.appId, app.id), eqFn(t.name, body.channel)),
   });
   if (!channel) return c.json({ updateAvailable: false, release: null });
@@ -38,19 +38,16 @@ deviceApiRoutes.post("/check-for-update", zValidator("json", CheckForUpdateReque
   await upsertReturning(
     devices,
     () =>
-      db.query.devices.findFirst({
+      bundlingDb.query.devices.findFirst({
         where: (t, { and: andFn, eq: eqFn }) => andFn(eqFn(t.appId, app.id), eqFn(t.deviceId, body.deviceId)),
       }),
     { appId: app.id, deviceId: body.deviceId, platform: body.platform, appVersion: body.currentVersion, osVersion: body.osVersion ?? null },
     { appVersion: body.currentVersion, osVersion: body.osVersion ?? null, lastSeenAt: new Date() },
   );
 
-  const candidates = await db.query.releases.findMany({
+  const candidates = await bundlingDb.query.releases.findMany({
     where: (t, { eq: eqFn }) => eqFn(t.channelId, channel.id),
     orderBy: (t, { desc: descFn }) => descFn(t.label),
-    // Only `name` is joined (never the full users row) — same care as releases.ts's
-    // `withAuthorName` helper, so the device-facing API can't leak anything beyond a display name.
-    with: { createdBy: { columns: { name: true } } },
   });
 
   let chosen: (typeof candidates)[number] | null = null;
@@ -70,7 +67,15 @@ deviceApiRoutes.post("/check-for-update", zValidator("json", CheckForUpdateReque
 
   if (!chosen) return c.json({ updateAvailable: false, release: null });
 
-  await db.insert(deploymentEvents).values({
+  // Only `name` is looked up (never the rest of the users row) — same care as releases.ts's
+  // `attachAuthorName` helper, so the device-facing API can't leak anything beyond a display name.
+  // A separate System DB query, not a relational `with: {...}`, because `createdByUserId` is a
+  // soft reference across the system/bundling split — see `schema/bundling/postgres.ts`.
+  const author = chosen.createdByUserId
+    ? await systemDb.query.users.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, chosen!.createdByUserId!), columns: { name: true } })
+    : null;
+
+  await bundlingDb.insert(deploymentEvents).values({
     releaseId: chosen.id,
     deviceId: body.deviceId,
     eventType: "check",
@@ -95,7 +100,7 @@ deviceApiRoutes.post("/check-for-update", zValidator("json", CheckForUpdateReque
       isMandatory: chosen.isMandatory,
       size: useDiff ? chosen.diffSize! : chosen.bundleSize,
       releaseNotes: chosen.description,
-      author: chosen.createdBy?.name ?? null,
+      author: author?.name ?? null,
     },
   });
 });
@@ -104,12 +109,12 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
   const orgId = c.get("orgId");
   const body = c.req.valid("json");
 
-  const app = await db.query.apps.findFirst({
+  const app = await bundlingDb.query.apps.findFirst({
     where: (t, { eq: eqFn, and: andFn }) => andFn(eqFn(t.id, body.appId), eqFn(t.orgId, orgId)),
   });
   if (!app) return c.json({ error: "App not found" }, 404);
 
-  await db.insert(deploymentEvents).values({
+  await bundlingDb.insert(deploymentEvents).values({
     releaseId: body.releaseId,
     deviceId: body.deviceId,
     eventType: body.event,
@@ -117,7 +122,7 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
   });
 
   if (body.event === "apply_success") {
-    await db
+    await bundlingDb
       .update(devices)
       .set({ currentReleaseId: body.releaseId, lastSeenAt: new Date() })
       .where(and(eq(devices.appId, app.id), eq(devices.deviceId, body.deviceId)));
@@ -126,9 +131,9 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
   if (body.event === "crash_detected") {
     // Crash-aware auto-rollback: re-evaluate this release's crash rate on every crash report and
     // pull the ripcord server-side the moment it crosses threshold — see @beacon/core/autoRollback.ts.
-    const release = await db.query.releases.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, body.releaseId) });
+    const release = await bundlingDb.query.releases.findFirst({ where: (t, { eq: eqFn }) => eqFn(t.id, body.releaseId) });
     if (release && release.status === "active") {
-      const recentEvents = await db.query.deploymentEvents.findMany({
+      const recentEvents = await bundlingDb.query.deploymentEvents.findMany({
         where: (t, { eq: eqFn }) => eqFn(t.releaseId, body.releaseId),
         columns: { eventType: true, createdAt: true },
       });
@@ -153,7 +158,7 @@ deviceApiRoutes.post("/report-status", zValidator("json", ReportStatusRequestSch
           and(eq(releases.id, body.releaseId), eq(releases.status, "active")),
         );
         if (rolledBack) {
-          await db.insert(deploymentEvents).values({
+          await bundlingDb.insert(deploymentEvents).values({
             releaseId: body.releaseId,
             deviceId: "__server__",
             eventType: "rollback_auto",

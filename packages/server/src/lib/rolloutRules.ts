@@ -1,4 +1,4 @@
-import { db, eq, rolloutRules } from "@beacon/db";
+import { bundlingDb, eq, rolloutRules } from "@beacon/db";
 
 /**
  * Completes a feature that was only ever half-built: `rollout_rules` (`packages/db/src/
@@ -28,7 +28,7 @@ function parseAllowlistConfig(config: unknown): string[] {
 }
 
 async function findAllowlistRule(releaseId: string) {
-  return db.query.rolloutRules.findFirst({
+  return bundlingDb.query.rolloutRules.findFirst({
     where: (t, { and: andFn, eq: eqFn }) => andFn(eqFn(t.releaseId, releaseId), eqFn(t.ruleType, "allowlist")),
   });
 }
@@ -50,9 +50,9 @@ export async function addToAllowlist(releaseId: string, deviceIds: string[]): Pr
   const merged = Array.from(new Set([...(existing ? parseAllowlistConfig(existing.config) : []), ...deviceIds]));
 
   if (existing) {
-    await db.update(rolloutRules).set({ config: { deviceIds: merged } }).where(eq(rolloutRules.id, existing.id));
+    await bundlingDb.update(rolloutRules).set({ config: { deviceIds: merged } }).where(eq(rolloutRules.id, existing.id));
   } else {
-    await db.insert(rolloutRules).values({ releaseId, ruleType: "allowlist", config: { deviceIds: merged } });
+    await bundlingDb.insert(rolloutRules).values({ releaseId, ruleType: "allowlist", config: { deviceIds: merged } });
   }
   return merged;
 }
@@ -64,6 +64,6 @@ export async function removeFromAllowlist(releaseId: string, deviceId: string): 
   if (!existing) return [];
 
   const remaining = parseAllowlistConfig(existing.config).filter((id) => id !== deviceId);
-  await db.update(rolloutRules).set({ config: { deviceIds: remaining } }).where(eq(rolloutRules.id, existing.id));
+  await bundlingDb.update(rolloutRules).set({ config: { deviceIds: remaining } }).where(eq(rolloutRules.id, existing.id));
   return remaining;
 }

@@ -4,7 +4,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
-import { getDriver } from "@beacon/db";
+import { getSystemDriver, getBundlingDriver, isBundlingConfigured, markBundlingBootProbeResult, probeBundlingSchemaReady } from "@beacon/db";
 import { env } from "./env.js";
 import { requireApiKey, requireSession } from "./auth.js";
 import { authRoutes } from "./routes/auth.js";
@@ -14,6 +14,7 @@ import { deviceApiRoutes } from "./routes/deviceApi.js";
 import { orgsRoutes } from "./routes/orgs.js";
 import { qaSessionRoutes } from "./routes/qaSessions.js";
 import { systemRoutes } from "./routes/system.js";
+import { setupRoutes } from "./routes/setup.js";
 import { startRolloutRampScheduler } from "./lib/rolloutRampScheduler.js";
 import { startScheduledReleaseScheduler } from "./lib/scheduledReleaseScheduler.js";
 
@@ -22,10 +23,13 @@ const app = new Hono();
 app.use("*", logger());
 app.use("*", cors());
 
-// `dbDriver` here is deliberately non-sensitive — which of postgres/mysql/sqlite is active, never
-// a connection string or credentials — so the dashboard's read-only "Database" settings panel can
-// show an operator what's actually configured without a separate authenticated endpoint for it.
-app.get("/health", (c) => c.json({ ok: true, service: "beacon-server", dbDriver: getDriver() }));
+// `dbDriver`/`bundlingConfigured` here are deliberately non-sensitive — which dialects are active
+// and whether the Bundling DB has been connected yet, never a connection string or credentials —
+// so the dashboard's setup wizard and "Database" settings panel can show an operator what's
+// actually configured without a separate authenticated endpoint for it.
+app.get("/health", (c) =>
+  c.json({ ok: true, service: "beacon-server", dbDriver: getSystemDriver(), bundlingDriver: getBundlingDriver(), bundlingConfigured: isBundlingConfigured() }),
+);
 
 // Local-fs storage driver serves uploaded bundles/patches straight off disk in dev; point
 // BEACON_LOCAL_PUBLIC_BASE_URL at this route (see packages/providers/src/localFs.ts).
@@ -47,8 +51,10 @@ app.use(
 const api = new Hono();
 
 // Public (no auth): signup/login mint a session; GET /auth/me requires one, applied to just that
-// one route directly (see routes/auth.ts).
+// one route directly (see routes/auth.ts). Setup is public too — a brand new install has no
+// org/user rows yet to check a session against (see routes/setup.ts's doc comment).
 api.route("/auth", authRoutes);
+api.route("/", setupRoutes);
 
 // Auth is applied here, against explicit CONCRETE path patterns on the top-level `api` app —
 // deliberately not via a `"*"` middleware on a wrapper app (or even directly on a leaf router)
@@ -65,6 +71,24 @@ for (const pattern of ["/apps", "/apps/*", "/channels/*", "/releases/*", "/orgs/
 }
 for (const pattern of ["/check-for-update", "/report-status"]) {
   api.use(pattern, requireApiKey);
+}
+
+// Everything that reads/writes actual release data needs a working, migrated Bundling DB — a
+// brand new install has neither yet (see `@beacon/db`'s `bundlingClient.ts`). Gated here, once,
+// rather than in each route file, and deliberately NOT covering `/orgs/*`/`/system/*`/
+// `/credentials/*` — an operator has to be able to log in, and to test/save/activate a Bundling DB
+// connection, before one is configured at all; that's the entire point of the setup flow.
+const BUNDLING_DEPENDENT_PATTERNS = ["/apps", "/apps/*", "/channels/*", "/releases/*", "/qa-sessions/*", "/check-for-update", "/report-status"];
+for (const pattern of BUNDLING_DEPENDENT_PATTERNS) {
+  api.use(pattern, async (c, next) => {
+    if (!isBundlingConfigured()) {
+      return c.json(
+        { error: "not_configured", message: "No database is connected yet for release data — complete setup first." },
+        503,
+      );
+    }
+    await next();
+  });
 }
 
 api.route("/apps", appsRoutes);
@@ -90,10 +114,20 @@ app.onError((err, c) => {
 // === "test"` check — that relies on a convention this file has no reason to assume every runner
 // sets; comparing `import.meta.url` against `process.argv[1]` (the standard "am I the entrypoint"
 // idiom) is true only when Node/tsx actually launched this file, regardless of how it got there.
+// Real, honest check — not inferred from an env var being set (DATABASE_URL always has a
+// default) — of whether the Bundling DB is actually reachable and migrated. Run unconditionally at
+// module load, not just when this file is the real entrypoint: `releases.test.ts` imports `app`
+// directly (via Hono's own `app.request()`, no real server bound) and needs the exact same probe
+// result every real request path gets, or every bundling-dependent route would 503 forever in
+// tests regardless of the real database's state.
+markBundlingBootProbeResult(await probeBundlingSchemaReady());
+
 const isMainModule = process.argv[1] != null && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMainModule) {
   serve({ fetch: app.fetch, port: env.PORT }, (info) => {
     console.log(`Beacon server listening on http://localhost:${info.port}`);
+    console.log(`  System DB driver:   ${getSystemDriver()}`);
+    console.log(`  Bundling DB driver: ${getBundlingDriver()} (configured: ${isBundlingConfigured()})`);
     // Logged explicitly because a real session lost real time to this exact misconfiguration: if
     // this process was started with a bare `tsx watch src/index.ts` instead of the `dev`/`start`
     // script's `--env-file-if-exists=.env`, `.env` is silently never loaded and every generated

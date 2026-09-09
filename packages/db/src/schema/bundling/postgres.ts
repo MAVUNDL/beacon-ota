@@ -1,85 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { relations } from "drizzle-orm";
 import { boolean, doublePrecision, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
-import type {
-  CredentialKindValue,
-  DeploymentEventTypeValue,
-  PlatformValue,
-  QaSessionStatusValue,
-  ReleaseStatusValue,
-  RolloutRuleTypeValue,
-  UserRoleValue,
-} from "../enums.js";
+import type { DeploymentEventTypeValue, PlatformValue, QaSessionStatusValue, ReleaseStatusValue, RolloutRuleTypeValue, UserRoleValue } from "../../enums.js";
 
 /**
- * The Postgres dialect of Beacon's schema — one of three (`mysql.ts`, `sqlite.ts` are the others)
- * that must stay *structurally* identical: same table names, same column names, same relations.
- * `../client.ts` picks exactly one of the three at runtime based on `BEACON_DB_DRIVER` and treats
- * whichever one it picked as if it were this one (a deliberate, documented type cast — see that
- * file), so every route/lib file in the server only ever imports from `@beacon/db` and never
- * knows or cares which dialect is actually running underneath.
+ * The **Bundling DB** — the actual OTA data: apps, channels, releases, devices, rollout rules,
+ * deployment events, audit log. This is the database an operator connects/tests/activates via the
+ * setup wizard or `beacon db connect` — see `../system/postgres.ts`'s doc comment for why it's
+ * split out from Beacon's own auth/org data rather than one shared database.
  *
- * See `../enums.ts` for why every "enum" column here is a plain `text` column with a `.$type<T>()`
- * annotation instead of a native `pgEnum` — this file used real Postgres enums before going
- * multi-dialect; kept as `text` even here, in the one dialect that *could* have a native enum, so
- * all three schemas share one mental model rather than Postgres being subtly different from the
- * other two.
- *
- * IDs are application-generated (`randomUUID()` via `$defaultFn`), not database-generated
- * (no more `.defaultRandom()`) — MySQL has no built-in UUID generator and, more importantly,
- * MySQL's Drizzle dialect doesn't support `.returning()` the way Postgres/SQLite do. Generating
- * the id in application code before the insert means every dialect already knows a new row's id
- * without needing the database to hand it back, so `db.insert(...).returning()` is never required
- * — see `client.ts`'s `newId()` helper, used by every route that inserts a row.
+ * `orgId` (on `apps`) and every `*UserId` column below are **soft references** — plain `text`
+ * columns storing an id from the System DB, with no `.references()`/FK constraint, because a real
+ * foreign key can't span two separate physical database connections. Consistency across that
+ * boundary is enforced in application code (the server validates a caller's `orgId` against their
+ * session before ever touching a Bundling DB row scoped to it), not by the database itself — the
+ * same tradeoff any system with a deliberately-split data plane makes. Drizzle's relational query
+ * API (`db.query.apps.findMany({ with: {...} })`) likewise can only traverse relations within one
+ * schema, so relations that used to reach into `organizations`/`users` (e.g. `apps.org`,
+ * `releases.createdBy`) don't exist here anymore — routes fetch the System DB side separately and
+ * merge in application code where that data is actually needed.
  */
-
-export const organizations = pgTable("organizations", {
-  id: text("id")
-    .primaryKey()
-    .$defaultFn(() => randomUUID()),
-  name: text("name").notNull(),
-  slug: text("slug").notNull().unique(),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
-
-export const users = pgTable(
-  "users",
-  {
-    id: text("id")
-      .primaryKey()
-      .$defaultFn(() => randomUUID()),
-    orgId: text("org_id")
-      .notNull()
-      .references(() => organizations.id, { onDelete: "cascade" }),
-    email: text("email").notNull(),
-    name: text("name").notNull(),
-    passwordHash: text("password_hash").notNull(),
-    role: text("role").notNull().default("member").$type<UserRoleValue>(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
-      .notNull()
-      .$defaultFn(() => new Date()),
-  },
-  (table) => [uniqueIndex("users_email_unique_idx").on(table.email)],
-);
-
-export const apiKeys = pgTable("api_keys", {
-  id: text("id")
-    .primaryKey()
-    .$defaultFn(() => randomUUID()),
-  orgId: text("org_id")
-    .notNull()
-    .references(() => organizations.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  keyPrefix: text("key_prefix").notNull(),
-  keyHash: text("key_hash").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-  lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "date" }),
-  revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "date" }),
-});
 
 export const apps = pgTable(
   "apps",
@@ -87,9 +27,8 @@ export const apps = pgTable(
     id: text("id")
       .primaryKey()
       .$defaultFn(() => randomUUID()),
-    orgId: text("org_id")
-      .notNull()
-      .references(() => organizations.id, { onDelete: "cascade" }),
+    // Soft reference to system DB `organizations.id` — see file doc comment.
+    orgId: text("org_id").notNull(),
     name: text("name").notNull(),
     slug: text("slug").notNull(),
     platform: text("platform").notNull().$type<PlatformValue>(),
@@ -116,9 +55,8 @@ export const appMembers = pgTable(
     appId: text("app_id")
       .notNull()
       .references(() => apps.id, { onDelete: "cascade" }),
-    userId: text("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
+    // Soft reference to system DB `users.id` — see file doc comment.
+    userId: text("user_id").notNull(),
     role: text("role").notNull().default("member").$type<UserRoleValue>(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
@@ -167,8 +105,9 @@ export const releases = pgTable(
     rolloutPercentage: integer("rollout_percentage").notNull().default(0),
     status: text("status").notNull().default("active").$type<ReleaseStatusValue>(),
     description: text("description"),
-    createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
-    approvedByUserId: text("approved_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    // Soft references to system DB `users.id` — see file doc comment.
+    createdByUserId: text("created_by_user_id"),
+    approvedByUserId: text("approved_by_user_id"),
     approvedAt: timestamp("approved_at", { withTimezone: true, mode: "date" }),
     promotedFromReleaseId: text("promoted_from_release_id"),
     rampFromPercentage: integer("ramp_from_percentage"),
@@ -259,11 +198,11 @@ export const auditLog = pgTable("audit_log", {
   id: text("id")
     .primaryKey()
     .$defaultFn(() => randomUUID()),
-  orgId: text("org_id")
-    .notNull()
-    .references(() => organizations.id, { onDelete: "cascade" }),
+  // Soft reference to system DB `organizations.id` — see file doc comment.
+  orgId: text("org_id").notNull(),
   appId: text("app_id").references(() => apps.id, { onDelete: "set null" }),
-  actorUserId: text("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+  // Soft reference to system DB `users.id` — see file doc comment.
+  actorUserId: text("actor_user_id"),
   action: text("action").notNull(),
   targetType: text("target_type").notNull(),
   targetId: text("target_id"),
@@ -273,61 +212,7 @@ export const auditLog = pgTable("audit_log", {
     .$defaultFn(() => new Date()),
 });
 
-/**
- * A generic, encrypted-at-rest secret vault — not a `db_connections` table. `kind` (see
- * `enums.ts`) discriminates what `encryptedPayload` actually holds; today that's only
- * `"database"` (a connection string, encrypted the same way `apps.signingPrivateKeyEncrypted`
- * already is — see `packages/server/src/lib/masterKey.ts`), but the whole point of this shape is
- * that the next integration (GitHub, Slack, whatever needs a stored token) is a new `kind` value
- * and a new payload shape, not a new table. `driver` is pulled out as its own plain column
- * (rather than left inside the encrypted payload) specifically so the dashboard can list and
- * filter saved connections by dialect without ever decrypting anything.
- *
- * Saving a row here does **not** make the running server start using it — which database this
- * process is actually connected to is decided once, at boot, by `BEACON_DB_DRIVER`/`DATABASE_URL`
- * (see `client.ts`'s doc comment for why a running server can't hot-swap its own connection pool
- * the way a settings-page toggle would imply). This table exists so a connection can be tested and
- * saved safely — and so a future integration has somewhere to put its own credentials — not to
- * fake a live database switch that isn't real.
- */
-export const credentials = pgTable("credentials", {
-  id: text("id")
-    .primaryKey()
-    .$defaultFn(() => randomUUID()),
-  orgId: text("org_id")
-    .notNull()
-    .references(() => organizations.id, { onDelete: "cascade" }),
-  kind: text("kind").notNull().$type<CredentialKindValue>(),
-  name: text("name").notNull(),
-  // Only meaningful for kind: "database" today (which dialect the encrypted connection string
-  // targets) — null for any future kind that has no equivalent notion of a "driver".
-  driver: text("driver"),
-  encryptedPayload: text("encrypted_payload").notNull(),
-  createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
-
-// ---------------------------------------------------------------------------
-// Relations (used for drizzle's relational query API — db.query.apps.findMany({ with: {...} }))
-// ---------------------------------------------------------------------------
-
-export const organizationsRelations = relations(organizations, ({ many }) => ({
-  users: many(users),
-  apiKeys: many(apiKeys),
-  apps: many(apps),
-}));
-
-export const usersRelations = relations(users, ({ one }) => ({
-  org: one(organizations, { fields: [users.orgId], references: [organizations.id] }),
-}));
-
-export const appsRelations = relations(apps, ({ one, many }) => ({
-  org: one(organizations, { fields: [apps.orgId], references: [organizations.id] }),
+export const appsRelations = relations(apps, ({ many }) => ({
   channels: many(channels),
   devices: many(devices),
   members: many(appMembers),
@@ -335,7 +220,6 @@ export const appsRelations = relations(apps, ({ one, many }) => ({
 
 export const appMembersRelations = relations(appMembers, ({ one }) => ({
   app: one(apps, { fields: [appMembers.appId], references: [apps.id] }),
-  user: one(users, { fields: [appMembers.userId], references: [users.id] }),
 }));
 
 export const channelsRelations = relations(channels, ({ one, many }) => ({
@@ -346,7 +230,6 @@ export const channelsRelations = relations(channels, ({ one, many }) => ({
 export const releasesRelations = relations(releases, ({ one, many }) => ({
   channel: one(channels, { fields: [releases.channelId], references: [channels.id] }),
   diffFrom: one(releases, { fields: [releases.diffFromReleaseId], references: [releases.id] }),
-  createdBy: one(users, { fields: [releases.createdByUserId], references: [users.id] }),
   events: many(deploymentEvents),
   rolloutRules: many(rolloutRules),
   qaTestSessions: many(qaTestSessions),
@@ -373,20 +256,10 @@ export const qaTestSessionsRelations = relations(qaTestSessions, ({ one }) => ({
 }));
 
 export const auditLogRelations = relations(auditLog, ({ one }) => ({
-  org: one(organizations, { fields: [auditLog.orgId], references: [organizations.id] }),
   app: one(apps, { fields: [auditLog.appId], references: [apps.id] }),
-  actor: one(users, { fields: [auditLog.actorUserId], references: [users.id] }),
-}));
-
-export const credentialsRelations = relations(credentials, ({ one }) => ({
-  org: one(organizations, { fields: [credentials.orgId], references: [organizations.id] }),
-  createdBy: one(users, { fields: [credentials.createdByUserId], references: [users.id] }),
 }));
 
 export const schema = {
-  organizations,
-  users,
-  apiKeys,
   apps,
   appMembers,
   channels,
@@ -396,9 +269,6 @@ export const schema = {
   rolloutRules,
   qaTestSessions,
   auditLog,
-  credentials,
-  organizationsRelations,
-  usersRelations,
   appsRelations,
   appMembersRelations,
   channelsRelations,
@@ -408,5 +278,4 @@ export const schema = {
   rolloutRulesRelations,
   qaTestSessionsRelations,
   auditLogRelations,
-  credentialsRelations,
 };

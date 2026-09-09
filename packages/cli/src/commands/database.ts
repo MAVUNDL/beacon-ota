@@ -18,11 +18,14 @@ type TestResult = { ok: true; message: string } | { ok: false; reason: string };
 /**
  * `beacon db` — the CLI half of the encrypted credential vault also exposed on the dashboard's
  * "Database" settings page (`apps/dashboard/app/(dashboard)/settings/database/page.tsx`). Both
- * call the exact same `/credentials/database*` routes, so a connection tested/saved from one
- * shows up identically in the other. Saving a connection here never switches which database THIS
- * server is running on — see `packages/db/src/client.ts`'s doc comment for why a live process
- * can't safely hot-swap its own connection pool; it only adds a tested, encrypted-at-rest entry
- * to the vault, ready for whenever an operator does the env-var-plus-restart switch themselves.
+ * call the exact same `/credentials/database*` routes, so a connection tested/saved from one shows
+ * up identically in the other. Every saved connection here is a candidate **Bundling DB** (apps,
+ * releases, devices) — see `packages/db/src/bundlingClient.ts`'s doc comment. `beacon db connect`
+ * only saves it, encrypted; `beacon db activate` is the one command that actually tests it again,
+ * migrates it, and swaps the server's live connection over — no restart. The System DB (auth,
+ * orgs — this server's own control plane) is different: it's a fixed, boot-time deployment detail
+ * (`BEACON_DB_DRIVER`/`DATABASE_URL`), the same as it's always been, with no CLI command to switch
+ * it, because nothing about it needs to change while the server is running.
  */
 export function registerDatabaseCommands(program: Command): void {
   const db = program.command("db").description("Connect, test, and manage saved database credentials");
@@ -75,12 +78,7 @@ export function registerDatabaseCommands(program: Command): void {
       });
       console.log(pc.green(`✔ Saved "${credential.name}" — encrypted at rest`));
       printKeyValue({ id: credential.id, driver: credential.driver, createdAt: new Date(credential.createdAt).toLocaleString() });
-      console.log(
-        pc.dim(
-          "  This does not switch the running server's active database — see the dashboard's Database page, or set " +
-            "BEACON_DB_DRIVER/DATABASE_URL and restart, to make it the active one.",
-        ),
-      );
+      console.log(pc.dim(`  Saved, not active yet — run \`beacon db activate --id ${credential.id}\` to make it the live Bundling DB.`));
     });
 
   db.command("list")
@@ -107,6 +105,19 @@ export function registerDatabaseCommands(program: Command): void {
       const { client } = buildClient({ apiUrl: opts.apiUrl });
       await client.delete(`/credentials/database/${opts.id}`);
       console.log(pc.green("✔ Removed"));
+    });
+
+  db.command("activate")
+    .description(
+      "Make a saved credential the server's live Bundling DB connection: tests it again, runs pending migrations, " +
+        "and swaps the connection over immediately — no restart (POST /credentials/database/:id/activate)",
+    )
+    .requiredOption("--id <id>", "Credential id (see `beacon db list`)")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: { id: string; apiUrl?: string }) => {
+      const { client } = buildClient({ apiUrl: opts.apiUrl });
+      await client.post(`/credentials/database/${opts.id}/activate`);
+      console.log(pc.green("✔ Activated — this connection is now the live Bundling DB"));
     });
 
   db.command("schema")

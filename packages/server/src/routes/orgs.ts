@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { db, insertReturning, users } from "@beacon/db";
+import { systemDb, systemInsertReturning, users } from "@beacon/db";
 import { hashPassword } from "../auth.js";
 
 type UserRow = typeof users.$inferSelect;
@@ -13,10 +13,10 @@ export const orgsRoutes = new Hono();
 
 orgsRoutes.get("/me", async (c) => {
   const orgId = c.get("orgId");
-  const org = await db.query.organizations.findFirst({ where: (t, { eq }) => eq(t.id, orgId) });
+  const org = await systemDb.query.organizations.findFirst({ where: (t, { eq }) => eq(t.id, orgId) });
   if (!org) return c.json({ error: "Not found" }, 404);
 
-  const members = await db.query.users.findMany({
+  const members = await systemDb.query.users.findMany({
     where: (t, { eq }) => eq(t.orgId, orgId),
     columns: { id: true, name: true, email: true, role: true, createdAt: true },
   });
@@ -39,10 +39,10 @@ orgsRoutes.post("/me/members", zValidator("json", InviteMemberSchema), async (c)
   }
 
   const body = c.req.valid("json");
-  const existing = await db.query.users.findFirst({ where: (t, { eq }) => eq(t.email, body.email) });
+  const existing = await systemDb.query.users.findFirst({ where: (t, { eq }) => eq(t.email, body.email) });
   if (existing) return c.json({ error: "A user with that email already exists" }, 409);
 
-  const created = await insertReturning<UserRow>(users, {
+  const created = await systemInsertReturning<UserRow>(users, {
     orgId,
     name: body.name,
     email: body.email,

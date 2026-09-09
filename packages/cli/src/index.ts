@@ -12,6 +12,7 @@ import { registerKeygenCommand } from "./commands/keygen.js";
 import { registerReleasesCommands } from "./commands/releases.js";
 import { registerRollbackCommand } from "./commands/rollback.js";
 import { registerRolloutCommand } from "./commands/rollout.js";
+import { registerSetupCommands } from "./commands/setup.js";
 
 const program = new Command();
 
@@ -21,6 +22,7 @@ program
   .version("0.1.0");
 
 registerInitCommand(program);
+registerSetupCommands(program);
 registerAuthCommands(program);
 registerAppsCommands(program);
 registerChannelCommands(program);

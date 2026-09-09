@@ -331,6 +331,51 @@ dashboard tabs and `beacon db schema`/`migrations` render this repository's real
 10 real applied migrations; and confirmed the row count in the live database returns to zero after
 removing every test credential from both surfaces.
 
+A twelfth pass rebuilt the credential vault's foundation, again from direct feedback — this time on
+the *shape* of the whole thing, not just the UI: "decouple everything... there are two dbs here,
+one for System (UI + API) then Server the service we are providing the OTA bundling." That's a
+real, better architecture than what the eleventh pass shipped, which hot-swapped one *shared*
+database — auth, orgs, AND release data together — behind a fairly involved Proxy mechanism just to
+let an operator plug in a database for their release history. This pass splits that into two
+genuinely separate databases instead: a **System DB** (`packages/db/src/schema/system/*.ts` —
+organizations, users, api keys, the credential vault itself), fixed at deploy time exactly like
+every Beacon database before this, because nothing about it needs to change while the server runs;
+and a **Bundling DB** (`schema/bundling/*.ts` — apps, channels, releases, devices, rollout data),
+which is what the credential vault, the dashboard's "Activate" button, and a new `beacon setup`/
+`beacon db activate` CLI pair are actually for. Cross-database columns (`apps.orgId`,
+`releases.createdByUserId`, `auditLog.actorUserId`, ...) are now honest soft references — plain
+columns, no FK, since a real foreign key can't span two physical connections — with every route
+that used to join across them (author names, app-member names, audit-log actor names) doing a
+second, explicit query against the System DB and merging in application code instead.
+
+This also finally answers the question that exposed the old design's flaw in the first place —
+"which button connects the *whole* system?" — with "neither, on purpose": nothing should ever
+hot-swap the System DB, so a **setup wizard** now covers a genuinely fresh install instead (no
+Bundling DB connected yet is a real, honest state — probed live at boot via `select 1 from apps
+limit 1`, not inferred from an env var being set, since `DATABASE_URL` always has a default). The
+dashboard replaces its entire shell with a connect-and-activate form until that probe passes;
+`beacon setup connect` does the same from a script, for a Docker entrypoint or CI. Once connected,
+"Activate" on any saved credential (dashboard or `beacon db activate`) tests it again, migrates
+it, and swaps the server's live connection over — no restart — via a from-scratch mechanism kept
+from the eleventh pass's design but properly scoped down to just the Bundling DB's smaller table
+set, where a switch has zero blast radius on anyone's login session.
+
+**Verified live, on all three dialects, not just Postgres**: generated and applied 6 fresh
+migrations (System × Postgres/MySQL/SQLite, Bundling × the same three) against real throwaway
+databases, confirmed zero foreign keys exist on `apps` in the Bundling DB (the soft-reference design
+actually took), then ran the *same* 39-test integration suite — unchanged except one 5ms test-timing
+hardening for a same-millisecond audit-log ordering tie that only genuinely fast local SQLite could
+ever trigger — against Postgres, a real MySQL 8 container, and real SQLite files, all 39 passing on
+every one. That pass caught a real, previously-shipped-but-never-actually-exercised bug along the
+way: drizzle's SQLite dialect has no `.execute()` method (only `.all()`/`.get()`/`.run()`), so the
+schema/migrations introspection endpoints — added two passes ago, tested live only against Postgres
+— would have 500'd the instant an operator's Bundling DB was SQLite; fixed and confirmed working
+across all three. Also live-verified end-to-end in the real browser and the real CLI: activated a
+saved credential against the running dev server with zero downtime and all existing data intact,
+confirmed a connection saved from the dashboard shows up in `beacon db list` and vice versa, and
+confirmed the dashboard's setup gate renders the normal app straight through when already configured
+rather than getting in the way.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via

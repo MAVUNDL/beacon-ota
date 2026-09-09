@@ -1,24 +1,36 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { and, credentials, db, deleteAndCheck, eq, insertReturning, testCandidateConnection, type DbDriverCandidate } from "@beacon/db";
+import {
+  activateBundlingDatabase,
+  and,
+  credentials,
+  systemDb,
+  systemDeleteAndCheck,
+  eq,
+  systemInsertReturning,
+  testCandidateConnection,
+  type DbDriverCandidate,
+} from "@beacon/db";
 import { decryptSecret, encryptSecret } from "../lib/masterKey.js";
 import { introspectSchema, listAppliedMigrations } from "../lib/systemIntrospection.js";
 
 /**
  * Two related but genuinely different things live here:
  *
- * 1. A generic, encrypted-at-rest credential vault (`credentials` table — see its doc comment in
- *    `packages/db/src/schema/postgres.ts`). Today only `kind: "database"` is implemented: test a
- *    connection string live, then save it — but the table and this route's shape (list/create/
- *    delete per `kind`) are deliberately reusable for whatever the next integration needs to
- *    store a secret for.
- * 2. Read-only introspection of the *running* database's actual schema and applied-migration
- *    history (`systemIntrospection.ts`) — for the dashboard's "Database" settings page.
+ * 1. A generic, encrypted-at-rest credential vault (`credentials` table, in the **System** DB —
+ *    see its doc comment in `packages/db/src/schema/system/postgres.ts`). Today only `kind:
+ *    "database"` is implemented: test a Bundling DB connection string live, save it, and
+ *    optionally activate it — but the table and this route's shape (list/create/delete per `kind`)
+ *    are deliberately reusable for whatever the next integration needs to store a secret for.
+ * 2. Read-only introspection of the *Bundling* DB's actual schema and applied-migration history
+ *    (`systemIntrospection.ts`) — for the dashboard's "Database" settings page.
  *
- * Neither of these makes the running server switch which database it's actually connected to —
- * see `packages/db/src/client.ts`'s doc comment for why that's a boot-time choice a running
- * process can't safely hot-swap, the same as any self-hosted app with this shape.
+ * "Activate" (`POST /credentials/database/:id/activate`) is the one operation that actually makes
+ * a saved connection real: test it, migrate it, and swap the server's live Bundling DB connection
+ * — no restart. See `packages/db/src/bundlingClient.ts`'s doc comment for why this is safe here
+ * (nothing about the System DB — auth, sessions — ever changes) in a way it deliberately isn't for
+ * the System DB itself.
  */
 export const systemRoutes = new Hono();
 
@@ -49,7 +61,7 @@ systemRoutes.post("/credentials/database/test", zValidator("json", TestDatabaseC
 
 systemRoutes.get("/credentials/database", async (c) => {
   const orgId = c.get("orgId");
-  const rows = await db.query.credentials.findMany({
+  const rows = await systemDb.query.credentials.findMany({
     where: (t, { and: andFn, eq: eqFn }) => andFn(eqFn(t.orgId, orgId), eqFn(t.kind, "database")),
     orderBy: (t, { desc: descFn }) => descFn(t.createdAt),
     with: { createdBy: { columns: { name: true } } },
@@ -78,7 +90,7 @@ systemRoutes.post("/credentials/database", zValidator("json", CreateDatabaseCred
   const orgId = c.get("orgId");
   const body = c.req.valid("json");
 
-  const row = await insertReturning<typeof credentials.$inferSelect>(credentials, {
+  const row = await systemInsertReturning<typeof credentials.$inferSelect>(credentials, {
     orgId,
     kind: "database",
     name: body.name,
@@ -96,9 +108,27 @@ systemRoutes.delete("/credentials/database/:credentialId", async (c) => {
   // this codebase (apps.ts, etc.). Scoping by orgId only in the dashboard's own listing query
   // would NOT stop a different org's authenticated user from deleting this row directly by id;
   // the API itself has to enforce it.
-  const deleted = await deleteAndCheck(credentials, and(eq(credentials.id, c.req.param("credentialId")), eq(credentials.orgId, orgId)));
+  const deleted = await systemDeleteAndCheck(credentials, and(eq(credentials.id, c.req.param("credentialId")), eq(credentials.orgId, orgId)));
   if (!deleted) return c.json({ error: "Not found" }, 404);
   return c.json({ deleted: true });
+});
+
+// Makes a saved credential the server's actual live Bundling DB connection — tests it again
+// (a saved connection string can go stale between saving and activating), migrates it, then swaps.
+// See `bundlingClient.ts`'s `activateDatabase()` for the real mechanism.
+systemRoutes.post("/credentials/database/:credentialId/activate", async (c) => {
+  const orgId = c.get("orgId");
+  const row = await systemDb.query.credentials.findFirst({
+    where: (t, { and: andFn, eq: eqFn }) => andFn(eqFn(t.id, c.req.param("credentialId")), eqFn(t.orgId, orgId), eqFn(t.kind, "database")),
+  });
+  if (!row || !row.driver) return c.json({ error: "Not found" }, 404);
+
+  const connectionString = decryptSecret(row.encryptedPayload);
+  const result = await activateBundlingDatabase(
+    row.driver === "sqlite" ? { driver: "sqlite", sqlitePath: connectionString } : { driver: row.driver as DbDriverCandidate, connectionString },
+  );
+  if (!result.ok) return c.json({ error: result.reason }, 422);
+  return c.json({ activated: true });
 });
 
 // Exported for a possible future "restore this saved connection's exact connection string" flow

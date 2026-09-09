@@ -1,4 +1,4 @@
-import { and, db, eq, releases, updateReturning } from "@beacon/db";
+import { and, bundlingDb, eq, releases, updateReturning } from "@beacon/db";
 import { recordAuditEvent } from "./auditLog.js";
 
 type ReleaseRow = typeof releases.$inferSelect;
@@ -14,7 +14,7 @@ type ReleaseRow = typeof releases.$inferSelect;
  */
 
 export async function runScheduledReleaseTick(now: Date = new Date()): Promise<void> {
-  const due = await db.query.releases.findMany({
+  const due = await bundlingDb.query.releases.findMany({
     where: (t, { and: andFn, eq: eqFn, lte: lteFn }) => andFn(eqFn(t.status, "scheduled"), lteFn(t.scheduledActivationAt, now)),
   });
 
@@ -34,7 +34,7 @@ export async function runScheduledReleaseTick(now: Date = new Date()): Promise<v
     );
     if (!activated) continue; // lost the race to a manual change — nothing to log
 
-    const channel = await db.query.channels.findFirst({
+    const channel = await bundlingDb.query.channels.findFirst({
       where: (t, { eq: eqFn }) => eqFn(t.id, release.channelId),
       with: { app: { columns: { id: true, orgId: true } } },
     });

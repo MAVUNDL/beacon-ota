@@ -1,6 +1,6 @@
 import { diffWordsWithSpace, structuredPatch } from "diff";
 import beautify from "js-beautify";
-import { db } from "@beacon/db";
+import { bundlingDb } from "@beacon/db";
 import { storage } from "./storage.js";
 
 /**
@@ -115,13 +115,13 @@ export async function findComparisonRelease(release: {
   diffFromReleaseId: string | null;
 }) {
   if (release.diffFromReleaseId) {
-    const explicit = await db.query.releases.findFirst({
+    const explicit = await bundlingDb.query.releases.findFirst({
       where: (t, { eq: eqFn }) => eqFn(t.id, release.diffFromReleaseId!),
     });
     if (explicit) return explicit;
   }
   return (
-    (await db.query.releases.findFirst({
+    (await bundlingDb.query.releases.findFirst({
       where: (t, { and: andFn, eq: eqFn, lt }) => andFn(eqFn(t.channelId, release.channelId), lt(t.label, release.label)),
       orderBy: (t, { desc: descFn }) => descFn(t.label),
     })) ?? null
