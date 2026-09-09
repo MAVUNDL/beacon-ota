@@ -3,6 +3,9 @@ export { BeaconUpdater, default } from "./BeaconUpdater";
 export { BeaconUpdaterProvider, useBeaconUpdate } from "./BeaconUpdaterProvider";
 export type { BeaconUpdateState, BeaconUpdateStatus, BeaconUpdaterProviderProps } from "./BeaconUpdaterProvider";
 
+export { BeaconQaSwitcherModal } from "./QaVersionSwitcher";
+export type { BeaconQaSwitcherModalProps } from "./QaVersionSwitcher";
+
 export type {
   ApplyUpdateOptions,
   BeaconUpdaterConfig,
@@ -20,8 +23,15 @@ export type {
   DeploymentEventType,
   InstallMode,
   Platform,
+  QaPreviewSession,
+  QaPreviewListRequest,
+  QaPreviewListResponse,
+  QaPreviewFetchRequest,
+  QaPreviewFetchResponse,
+  QaPreviewFeedbackRequest,
+  QaPreviewFeedbackResponse,
 } from "./types";
-export { DeploymentEventTypeEnum, InstallModeEnum, PlatformEnum } from "./types";
+export { DeploymentEventTypeEnum, InstallModeEnum, PlatformEnum, QaSessionStatusEnum } from "./types";
 
 export { BOOT_FAILURE_THRESHOLD, AUTO_ROLLBACK_BOOT_ACK_DELAY_MS, NativeEvents, NATIVE_MODULE_NAME } from "./constants";
 

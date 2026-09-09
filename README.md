@@ -508,6 +508,36 @@ detail page both render the `CI · <key name>` badge correctly; confirmed a norm
 release still renders its author name unaffected. Re-ran the full 41-test suite against fresh
 Postgres, MySQL, and SQLite once more with the new column in place.
 
+**Phase 4 of the roadmap** built the in-app QA version-switcher — an SDK-side modal letting a
+tester preview a not-yet-rolled-out release from inside the running app itself, closing a gap the
+codebase had flagged but never finished: `qa_test_sessions` and the dashboard's Test Lab tab (create
+a session, mark pass/fail) existed from early in this project, and `qaSessions.ts`'s own doc comment
+always described "the RN SDK's 'preview' mode" as the intended companion — but that preview mode
+never actually existed. Rather than build something parallel, this reuses what was already there:
+creating a QA session now also allowlists that tester's device (the same canary allowlist mechanism
+a phase before this one built for percentage-rollout bypass), and three new device-facing endpoints
+(`packages/server/src/routes/qaPreview.ts`) let a device list its own invitations, fetch the exact
+invited release regardless of rollout percentage, and report its own pass/fail verdict — with no
+"browse every release" capability added anywhere, by design: a device can only ever see a release it
+has a real invitation for. `BeaconUpdater.listQaPreviews()`/`.fetchQaPreview()`/`.submitQaFeedback()`
+wrap those routes, and `<BeaconQaSwitcherModal>` is a ready-made in-app UI on top of them, demoed in
+`examples/react-native-app`.
+
+**Verified live end-to-end against the real running server**: deployed a real release at 0%
+rollout, invited a real device via the dashboard's actual session-creation route, and confirmed
+directly against the database that doing so alone created the allowlist entry — no separate step.
+Using a real device API key: the invited device saw exactly its one invitation and could fetch the
+real bundle URL/hash for it; an uninvited device got a 403 on fetch and, separately, a completely
+ordinary "no update available" from a normal check-for-update on the same channel — proving the QA
+path is additive, not a change to the main one; feedback was refused for a device impersonating a
+different tester and accepted for the real one, and showed up immediately in the dashboard's Test
+Lab tab as the same row, not a shadow copy. Three new integration tests, 44 total (up from 41),
+re-verified passing on fresh Postgres, MySQL, and SQLite — no new migrations needed anywhere, since
+the tables this reused already existed. Honestly scoped: the modal's own UI/state machine is
+typechecked but, like the rest of this SDK's provider/hook layer, not exercised on a real device in
+this environment — only the server-side mechanism it depends on has been live-verified. Full
+narrative in `packages/sdk-react-native/README.md`'s "QA version-switcher modal" section.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via

@@ -1,9 +1,15 @@
 import { NativeEventEmitter, Platform } from "react-native";
 import type { EventSubscription } from "react-native";
-import type { Platform as BeaconPlatform, CheckForUpdateRequest, ReportStatusRequest } from "@beacon/shared";
+import type { Platform as BeaconPlatform, CheckForUpdateRequest, QaPreviewSession, ReportStatusRequest } from "@beacon/shared";
 
 import BeaconUpdaterNative from "./NativeBeaconUpdater";
-import { checkForUpdate as apiCheckForUpdate, reportStatus as apiReportStatus } from "./api";
+import {
+  checkForUpdate as apiCheckForUpdate,
+  fetchQaPreview as apiFetchQaPreview,
+  listQaPreviews as apiListQaPreviews,
+  reportStatus as apiReportStatus,
+  submitQaFeedback as apiSubmitQaFeedback,
+} from "./api";
 import { verifyBundleSignature } from "./ed25519";
 import { base64ToBytes } from "./base64";
 import { AUTO_ROLLBACK_BOOT_ACK_DELAY_MS, NativeEvents } from "./constants";
@@ -127,6 +133,59 @@ class BeaconUpdaterClient {
     const response = await apiCheckForUpdate({ apiUrl: config.apiUrl, apiKey: config.apiKey }, requestBody);
     this.log("checkForUpdate", { updateAvailable: response.updateAvailable, label: response.release?.label });
     return response.updateAvailable ? response.release : null;
+  }
+
+  /**
+   * QA version-switcher — see `packages/server/src/routes/qaPreview.ts`'s doc comment for the full
+   * mechanism. Lists every release this device has actually been invited to preview (an operator
+   * created a `qa_test_sessions` row for it from the dashboard's Test Lab tab, or `POST
+   * /releases/:id/qa-sessions`) — never every release in the app; there is no such "list everything"
+   * capability anywhere in Beacon's device-facing API, by design. `BeaconQaSwitcherModal` (this
+   * package's ready-made UI for this) calls this to populate its list; a host app building its own
+   * UI instead can call it directly the same way.
+   */
+  async listQaPreviews(): Promise<QaPreviewSession[]> {
+    const config = this.ensureConfigured();
+    const deviceId = await this.resolveDeviceId();
+    const { sessions } = await apiListQaPreviews(
+      { apiUrl: config.apiUrl, apiKey: config.apiKey },
+      { appId: config.appId, deviceId },
+    );
+    return sessions;
+  }
+
+  /**
+   * Fetches the exact release named by `releaseId`, bypassing its `rolloutPercentage` and its
+   * channel/label progression entirely — the server only allows this at all because this device has
+   * a real preview invitation for it (`listQaPreviews()` above), independent of what channel this
+   * app is even configured for. Resolves an `UpdateInfo` identical in shape to what `checkForUpdate`
+   * returns, so it plugs straight into the existing `downloadUpdate()`/`applyUpdate()` pair — a QA
+   * preview is not a separate download/apply pipeline, just a different way to pick which release.
+   */
+  async fetchQaPreview(releaseId: string): Promise<UpdateInfo> {
+    const config = this.ensureConfigured();
+    const deviceId = await this.resolveDeviceId();
+    const { release } = await apiFetchQaPreview(
+      { apiUrl: config.apiUrl, apiKey: config.apiKey },
+      { appId: config.appId, deviceId, releaseId },
+    );
+    return release;
+  }
+
+  /**
+   * Records this tester's own pass/fail verdict on a preview session — the same
+   * `qa_test_sessions.status`/`.feedback` an operator can already set from the dashboard's Test Lab
+   * tab (`PATCH /qa-sessions/:id`), settable here by the tester themselves instead, from the device
+   * that actually ran the build. Scoped to sessions genuinely belonging to this device — see
+   * `qaPreview.ts`'s feedback route for why a device can never touch another device's session.
+   */
+  async submitQaFeedback(sessionId: string, status: "passed" | "failed", feedback?: string): Promise<void> {
+    const config = this.ensureConfigured();
+    const deviceId = await this.resolveDeviceId();
+    await apiSubmitQaFeedback(
+      { apiUrl: config.apiUrl, apiKey: config.apiKey },
+      { appId: config.appId, deviceId, sessionId, status, feedback },
+    );
   }
 
   /**

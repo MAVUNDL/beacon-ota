@@ -929,6 +929,65 @@ verified live in a real browser too: opened it on a real (rolled-back, 0%-rollou
 device id, watched it appear in the list and the trigger button pick up a `(1)` count badge,
 removed it, and confirmed both the list and the button reverted to their empty state.
 
+## QA version-switcher modal
+
+Completes another feature that was only ever half-built: `qa_test_sessions`
+(`packages/db/src/schema/bundling/*.ts`) and the dashboard's Test Lab tab (create a session, mark
+it passed/failed) existed since early in this project, and this file's own module doc comment
+(`packages/server/src/routes/qaSessions.ts`) always described the intent — "lets a tester load a
+not-yet-rolled-out release inside the app... via the RN SDK's 'preview' mode" — but that preview
+mode never actually existed anywhere in the SDK. This closes that gap by wiring `qa_test_sessions`
+into the canary allowlist mechanism above (reused, not reimplemented) and adding the three
+device-facing endpoints and SDK methods a real in-app switcher needs.
+
+**Mechanism**: creating a QA session (dashboard's Test Lab tab, or `POST
+/releases/:releaseId/qa-sessions`) now also calls `addToAllowlist` for that tester's device — an
+invitation to test a release is a real, actionable allowlist entry from the moment it's created, not
+just a row a tester's device has no way to act on. Three new device-facing routes
+(`packages/server/src/routes/qaPreview.ts`, `X-Beacon-Key`-authed, same as `check-for-update`):
+`POST /qa-preview/list` (every release this device has a real invitation for — never "every release
+in the app"; there is no such listing capability anywhere in Beacon's device-facing API, by design),
+`POST /qa-preview/fetch` (the exact release, bypassing its `rolloutPercentage` and channel/label
+progression entirely — refused with 403 for a device with no invitation), and `POST
+/qa-preview/feedback` (a tester's own pass/fail verdict + note, scoped so a device can only ever
+touch its own session).
+
+**SDK**: `BeaconUpdater.listQaPreviews()` / `.fetchQaPreview(releaseId)` /
+`.submitQaFeedback(sessionId, status, feedback?)` wrap those three routes — `fetchQaPreview`
+resolves the same `UpdateInfo` shape `checkForUpdate` does, so it plugs straight into the existing
+`downloadUpdate()`/`applyUpdate()` pair rather than needing a parallel download/apply pipeline.
+`<BeaconQaSwitcherModal visible={...} onClose={...} />` (`src/QaVersionSwitcher.tsx`) is a
+ready-made UI on top of those three methods: lists invited releases, "Preview this build"
+downloads+applies immediately (the app restarts to boot it), and — as a deliberately separate step,
+since an immediate apply tears the process down before any "how did that go" prompt could ever
+render — reopening the modal afterward offers "Report result" for a pass/fail + optional note.
+Deliberately not wired into `<BeaconUpdaterProvider>`: this is an opt-in, internal-only surface
+(wire it behind a debug menu / hidden gesture / build-flavor check), not part of the normal update
+flow every app user goes through. Demoed in `examples/react-native-app`'s `HomeScreen.tsx` behind a
+plain "QA preview builds" button (a real app would gate it, not show it to everyone).
+
+**Verified live end-to-end against the real running server, no shortcuts**: deployed a real release
+at 0% rollout via the CLI, invited a real device id to test it via the dashboard's actual
+`POST /releases/:id/qa-sessions` route, and confirmed directly against the database that this alone
+created a real `rollout_rules` allowlist row — no separate action needed. Using a real device API
+key: `qa-preview/list` correctly returned that one session for the invited device and an empty list
+for an unrelated device id; `qa-preview/fetch` returned the real bundle URL/hash/author for the
+invited device and a 403 for an uninvited one; a normal `check-for-update` call for an uninvited
+device on the same channel still correctly reported `updateAvailable: false` — the QA path is a
+genuinely separate, additive way in, not a change to the main one. `qa-preview/feedback` was
+refused for a device impersonating a different `testerDeviceId` and accepted for the real one, and
+the resulting `passed` status with real feedback text showed up immediately in the dashboard's Test
+Lab tab — the same row, not a shadow copy. Three new integration tests lock this in, re-verified
+passing (44 tests total, up from 41) against fresh Postgres, a real MySQL 8 container, and a fresh
+SQLite database — no new migrations needed for any of it, since `qa_test_sessions` and
+`rollout_rules` already existed and just needed to be wired together.
+
+**Honest limitation**: like `BeaconUpdaterProvider` above, `BeaconQaSwitcherModal` is built against
+`BeaconUpdater`'s real, already-verified `downloadUpdate`/`applyUpdate` methods and typechecks
+against this package's real `react-native` devDependency, but the modal's own UI and state machine
+have not been exercised inside a real linked app or on a real device in this environment — only the
+server-side mechanism it depends on has been live-verified, per the paragraph above.
+
 ## Per-app team members
 
 `GET/POST /apps/:appId/members`, `DELETE /apps/:appId/members/:userId` — additive, per-app

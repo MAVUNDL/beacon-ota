@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import { bundlingDb, eq, insertReturning, qaTestSessions, updateReturning } from "@beacon/db";
+import { addToAllowlist } from "../lib/rolloutRules.js";
 
 type QaTestSessionRow = typeof qaTestSessions.$inferSelect;
 
@@ -48,11 +49,18 @@ qaSessionRoutes.post(
     const release = await assertReleaseOwnedByOrg(c.req.param("releaseId"), c.get("orgId"));
     if (!release) return c.json({ error: "Not found" }, 404);
 
+    const { testerDeviceId } = c.req.valid("json");
     const session = await insertReturning<QaTestSessionRow>(qaTestSessions, {
       releaseId: release.id,
-      testerDeviceId: c.req.valid("json").testerDeviceId,
+      testerDeviceId,
       status: "pending",
     });
+    // Completes the mechanism this table was always meant to drive (see the module doc comment
+    // above) — inviting a device to test a release also makes that release genuinely reachable by
+    // it (via the RN SDK's QA preview modal, or even a normal check-for-update) regardless of
+    // rolloutPercentage, the same way any other canary allowlist entry does. Without this, creating
+    // a QA session recorded an invitation no device could actually act on.
+    await addToAllowlist(release.id, [testerDeviceId]);
     return c.json({ qaSession: session }, 201);
   },
 );

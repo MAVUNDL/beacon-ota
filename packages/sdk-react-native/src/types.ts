@@ -20,8 +20,15 @@ export type {
   DeploymentEventType,
   InstallMode,
   Platform,
+  QaPreviewSession,
+  QaPreviewListRequest,
+  QaPreviewListResponse,
+  QaPreviewFetchRequest,
+  QaPreviewFetchResponse,
+  QaPreviewFeedbackRequest,
+  QaPreviewFeedbackResponse,
 } from "@beacon/shared";
-export { DeploymentEventTypeEnum, InstallModeEnum, PlatformEnum } from "@beacon/shared";
+export { DeploymentEventTypeEnum, InstallModeEnum, PlatformEnum, QaSessionStatusEnum } from "@beacon/shared";
 
 /**
  * The non-null `release` half of `CheckForUpdateResponse` — what `checkForUpdate()` resolves to

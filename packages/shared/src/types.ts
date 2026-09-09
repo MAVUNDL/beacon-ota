@@ -234,29 +234,33 @@ export const CheckForUpdateRequestSchema = z.object({
 });
 export type CheckForUpdateRequest = z.infer<typeof CheckForUpdateRequestSchema>;
 
+/** What a device actually needs to download+verify+apply one release — shared verbatim between
+ *  `check-for-update`'s normal candidate-selection flow and `qa-preview/fetch`'s "give me this
+ *  exact release, bypassing rollout entirely" flow below, so the RN SDK's `downloadUpdate()`/
+ *  `applyUpdate()` work unchanged against either source. */
+const DeviceReleasePayloadSchema = z.object({
+  id: z.string().uuid(),
+  label: z.number().int(),
+  downloadUrl: z.string().url(),
+  isDiff: z.boolean(),
+  hash: z.string(),
+  signature: z.string().nullable(),
+  isMandatory: z.boolean(),
+  size: z.number().int(),
+  // Added so a host app can build a "what's new" popup (see
+  // packages/sdk-react-native's useBeaconUpdate()) without a second round-trip.
+  // `releaseNotes` mirrors the release's own `description` field verbatim — renamed here
+  // because "description" reads like metadata about the payload, not user-facing copy.
+  releaseNotes: z.string().nullable(),
+  // Display name of whoever created the release (`users.name`), or `null` when the release
+  // predates this field, was created by a since-deleted user, or was pushed by a plain API
+  // key with no attached session (see releases.ts's createdByUserId handling).
+  author: z.string().nullable(),
+});
+
 export const CheckForUpdateResponseSchema = z.object({
   updateAvailable: z.boolean(),
-  release: z
-    .object({
-      id: z.string().uuid(),
-      label: z.number().int(),
-      downloadUrl: z.string().url(),
-      isDiff: z.boolean(),
-      hash: z.string(),
-      signature: z.string().nullable(),
-      isMandatory: z.boolean(),
-      size: z.number().int(),
-      // Added so a host app can build a "what's new" popup (see
-      // packages/sdk-react-native's useBeaconUpdate()) without a second round-trip.
-      // `releaseNotes` mirrors the release's own `description` field verbatim — renamed here
-      // because "description" reads like metadata about the payload, not user-facing copy.
-      releaseNotes: z.string().nullable(),
-      // Display name of whoever created the release (`users.name`), or `null` when the release
-      // predates this field, was created by a since-deleted user, or was pushed by a plain API
-      // key with no attached session (see releases.ts's createdByUserId handling).
-      author: z.string().nullable(),
-    })
-    .nullable(),
+  release: DeviceReleasePayloadSchema.nullable(),
 });
 export type CheckForUpdateResponse = z.infer<typeof CheckForUpdateResponseSchema>;
 
@@ -268,6 +272,73 @@ export const ReportStatusRequestSchema = z.object({
   metadata: z.record(z.unknown()).optional(),
 });
 export type ReportStatusRequest = z.infer<typeof ReportStatusRequestSchema>;
+
+// ---------------------------------------------------------------------------
+// QA version-switcher — completes the connection `qa_test_sessions` (above) was always meant to
+// have: an operator invites a specific device to preview a specific not-yet-rolled-out release
+// (dashboard's Test Lab tab, POST /releases/:id/qa-sessions), which also allowlists that device for
+// it (see packages/server/src/lib/rolloutRules.ts); these three device-facing endpoints are how the
+// RN SDK's in-app QA modal (`packages/sdk-react-native`'s `BeaconQaSwitcherModal`) actually lets the
+// tester see that invitation, pull the exact release regardless of its rolloutPercentage, and record
+// a pass/fail verdict from their own device — closing the loop the dashboard-only PATCH
+// /qa-sessions/:id already covered for an operator, but a tester never had a way to do themselves.
+// ---------------------------------------------------------------------------
+
+export const QaPreviewListRequestSchema = z.object({
+  appId: z.string().uuid(),
+  deviceId: z.string().min(1),
+});
+export type QaPreviewListRequest = z.infer<typeof QaPreviewListRequestSchema>;
+
+/** One release a specific device has been invited to preview — a `qa_test_sessions` row joined
+ *  with just enough of its release/channel to render in the modal, never the full `Release` shape
+ *  (no bundle URL/hash until the tester actually chooses to fetch it via `qa-preview/fetch`). */
+export const QaPreviewSessionSchema = z.object({
+  sessionId: z.string().uuid(),
+  releaseId: z.string().uuid(),
+  channelName: z.string(),
+  label: z.number().int(),
+  description: z.string().nullable(),
+  isMandatory: z.boolean(),
+  status: QaSessionStatusEnum,
+  feedback: z.string().nullable(),
+  createdAt: z.coerce.date(),
+});
+export type QaPreviewSession = z.infer<typeof QaPreviewSessionSchema>;
+
+export const QaPreviewListResponseSchema = z.object({
+  sessions: z.array(QaPreviewSessionSchema),
+});
+export type QaPreviewListResponse = z.infer<typeof QaPreviewListResponseSchema>;
+
+export const QaPreviewFetchRequestSchema = z.object({
+  appId: z.string().uuid(),
+  deviceId: z.string().min(1),
+  releaseId: z.string().uuid(),
+});
+export type QaPreviewFetchRequest = z.infer<typeof QaPreviewFetchRequestSchema>;
+
+export const QaPreviewFetchResponseSchema = z.object({
+  release: DeviceReleasePayloadSchema,
+});
+export type QaPreviewFetchResponse = z.infer<typeof QaPreviewFetchResponseSchema>;
+
+export const QaPreviewFeedbackRequestSchema = z.object({
+  appId: z.string().uuid(),
+  deviceId: z.string().min(1),
+  sessionId: z.string().uuid(),
+  // Deliberately narrower than the dashboard's own PATCH /qa-sessions/:id (which also allows
+  // "pending") — a tester reports a verdict on a build they actually ran, they don't reset one
+  // back to an unreviewed state from their own device.
+  status: z.enum(["passed", "failed"]),
+  feedback: z.string().optional(),
+});
+export type QaPreviewFeedbackRequest = z.infer<typeof QaPreviewFeedbackRequestSchema>;
+
+export const QaPreviewFeedbackResponseSchema = z.object({
+  qaSession: QaTestSessionSchema,
+});
+export type QaPreviewFeedbackResponse = z.infer<typeof QaPreviewFeedbackResponseSchema>;
 
 // ---------------------------------------------------------------------------
 // Constants

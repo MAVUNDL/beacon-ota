@@ -1,6 +1,6 @@
 import React, { useCallback, useState } from "react";
 import { ActivityIndicator, Alert, Button, StyleSheet, Text, View } from "react-native";
-import { BeaconUpdater, type UpdateInfo } from "@beacon/sdk-react-native";
+import { BeaconQaSwitcherModal, BeaconUpdater, type UpdateInfo } from "@beacon/sdk-react-native";
 
 interface Props {
   /** Hands the found update off to the parent, which switches to <UpdateScreen>. */
@@ -9,6 +9,9 @@ interface Props {
 
 export function HomeScreen({ onUpdateFound }: Props) {
   const [checking, setChecking] = useState(false);
+  // Real internal-only affordances would gate this behind a debug menu / hidden gesture / build
+  // flavor check — a plain visible button here is just this demo app's way of exercising it.
+  const [qaSwitcherVisible, setQaSwitcherVisible] = useState(false);
   const version = BeaconUpdater.getCurrentVersion();
 
   const handleCheckForUpdate = useCallback(async () => {
@@ -40,6 +43,11 @@ export function HomeScreen({ onUpdateFound }: Props) {
       ) : (
         <Button title="Check for update" onPress={handleCheckForUpdate} />
       )}
+
+      <View style={styles.spacer} />
+      <Button title="QA preview builds" onPress={() => setQaSwitcherVisible(true)} />
+
+      <BeaconQaSwitcherModal visible={qaSwitcherVisible} onClose={() => setQaSwitcherVisible(false)} />
     </View>
   );
 }

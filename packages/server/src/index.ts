@@ -13,6 +13,7 @@ import { releaseRoutes } from "./routes/releases.js";
 import { deviceApiRoutes } from "./routes/deviceApi.js";
 import { orgsRoutes } from "./routes/orgs.js";
 import { qaSessionRoutes } from "./routes/qaSessions.js";
+import { qaPreviewRoutes } from "./routes/qaPreview.js";
 import { systemRoutes } from "./routes/system.js";
 import { setupRoutes } from "./routes/setup.js";
 import { integrationsRoutes } from "./routes/integrations.js";
@@ -70,7 +71,7 @@ api.route("/", setupRoutes);
 for (const pattern of ["/apps", "/apps/*", "/releases/*", "/orgs/*", "/qa-sessions/*", "/system/*", "/credentials/*", "/integrations/*"]) {
   api.use(pattern, requireSession);
 }
-for (const pattern of ["/check-for-update", "/report-status"]) {
+for (const pattern of ["/check-for-update", "/report-status", "/qa-preview/*"]) {
   api.use(pattern, requireApiKey);
 }
 // "/channels/*" is the one path a CI/CD pipeline needs — `POST /channels/:id/releases` (deploy)
@@ -86,7 +87,16 @@ api.use("/channels/*", requireSessionOrCiKey);
 // rather than in each route file, and deliberately NOT covering `/orgs/*`/`/system/*`/
 // `/credentials/*` — an operator has to be able to log in, and to test/save/activate a Bundling DB
 // connection, before one is configured at all; that's the entire point of the setup flow.
-const BUNDLING_DEPENDENT_PATTERNS = ["/apps", "/apps/*", "/channels/*", "/releases/*", "/qa-sessions/*", "/check-for-update", "/report-status"];
+const BUNDLING_DEPENDENT_PATTERNS = [
+  "/apps",
+  "/apps/*",
+  "/channels/*",
+  "/releases/*",
+  "/qa-sessions/*",
+  "/qa-preview/*",
+  "/check-for-update",
+  "/report-status",
+];
 for (const pattern of BUNDLING_DEPENDENT_PATTERNS) {
   api.use(pattern, async (c, next) => {
     if (!isBundlingConfigured()) {
@@ -103,6 +113,7 @@ api.route("/apps", appsRoutes);
 api.route("/", releaseRoutes);
 api.route("/orgs", orgsRoutes);
 api.route("/", qaSessionRoutes);
+api.route("/", qaPreviewRoutes);
 api.route("/", systemRoutes);
 api.route("/", integrationsRoutes);
 api.route("/", deviceApiRoutes);
