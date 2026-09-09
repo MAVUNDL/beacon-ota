@@ -53,10 +53,9 @@ export type RolloutRuleTypeValue = (typeof ROLLOUT_RULE_TYPE_VALUES)[number];
 export const QA_SESSION_STATUS_VALUES = ["pending", "passed", "failed"] as const;
 export type QaSessionStatusValue = (typeof QA_SESSION_STATUS_VALUES)[number];
 
-// `credentials.kind` — deliberately just "database" for now, not because the table only ever
-// holds database connections, but because that's the only kind anything actually writes yet.
-// Adding "github"/"slack"/whatever the next integration needs is exactly the point of this table
-// existing as a generic, `kind`-discriminated vault rather than a `db_connections`-only one — see
-// `credentials.ts` in each schema file for the full rationale.
-export const CREDENTIAL_KIND_VALUES = ["database"] as const;
+// `credentials.kind` — "database" (a Bundling DB connection string) and now "github" (an OAuth
+// access token from the GitHub integration, see `packages/server/src/lib/github.ts`). Exactly the
+// reuse this table's generic, `kind`-discriminated shape was built for — see each schema file's
+// `credentials` table doc comment.
+export const CREDENTIAL_KIND_VALUES = ["database", "github"] as const;
 export type CredentialKindValue = (typeof CREDENTIAL_KIND_VALUES)[number];

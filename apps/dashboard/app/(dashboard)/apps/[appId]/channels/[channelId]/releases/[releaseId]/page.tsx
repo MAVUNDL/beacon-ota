@@ -27,6 +27,7 @@ import { EventBreakdownChart } from "@/components/charts/event-breakdown-chart";
 import { AllowlistDialog } from "@/components/allowlist-dialog";
 import { BundleDiffView } from "@/components/bundle-diff-view";
 import { BundleFilesView } from "@/components/bundle-files-view";
+import { CommitInfo } from "@/components/commit-info";
 import { CompareToSelector } from "@/components/compare-to-selector";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ProjectFilesView } from "@/components/project-files-view";
@@ -370,6 +371,7 @@ export default function ReleaseDetailPage() {
               recomputed on demand.
             </p>
           )}
+          <CommitInfo releaseId={release.id} />
           <SourceDiffView releaseId={release.id} />
         </TabsContent>
         <TabsContent value="project">

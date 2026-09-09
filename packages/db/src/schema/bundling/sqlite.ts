@@ -27,6 +27,9 @@ export const apps = sqliteTable(
     autoRollbackCrashRateThreshold: real("auto_rollback_crash_rate_threshold"),
     autoRollbackObservationWindowMs: integer("auto_rollback_observation_window_ms"),
     webhookUrl: text("webhook_url"),
+    // The GitHub repo this app's releases are linked to — see postgres.ts's doc comment.
+    githubOwner: text("github_owner"),
+    githubRepo: text("github_repo"),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .$defaultFn(() => new Date()),

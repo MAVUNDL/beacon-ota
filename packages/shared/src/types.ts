@@ -102,6 +102,11 @@ export const AppSchema = z.object({
   autoRollbackObservationWindowMs: z.number().int().positive().nullable(),
   // Fired (best-effort) on rollback_manual/rollback_auto — null means "no webhook configured".
   webhookUrl: z.string().url().nullable(),
+  // The GitHub repo this app's releases are linked to (Settings > Integrations > GitHub) — both
+  // null until an operator links one. Independent of whether GitHub is even connected for the
+  // org; a link can exist pointing at a repo the org's current GitHub connection can no longer see.
+  githubOwner: z.string().nullable(),
+  githubRepo: z.string().nullable(),
   createdAt: z.coerce.date(),
 });
 export type App = z.infer<typeof AppSchema>;

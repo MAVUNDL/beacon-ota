@@ -393,6 +393,36 @@ Settings reloaded the dashboard and the Apps page flipped to the real "No apps y
 creating an app, then shipping a real signed release to it, both worked exactly as they do on an
 already-configured instance.
 
+**Phase 2 of the roadmap** ("decouple everything" → System/Bundling split, then a setup wizard,
+then version control) added real GitHub integration — a genuine OAuth App connection, not a pasted
+personal access token. Settings → Integrations → GitHub starts the standard "Authorize Beacon"
+handshake; the resulting access token lands in the same encrypted credential vault the database
+connections already use (`kind: "github"`, see `enums.ts`), one connection per org, reconnecting
+replaces it. Once connected, any app can link to a specific repo (a searchable picker backed by the
+account's real repos, `GET /user/repos`), and from then on, any release with a `commitSha` —
+already captured locally at deploy time by `beacon deploy`'s own `git diff` — shows real commit
+detail fetched live from GitHub: who actually committed it (their real GitHub identity and avatar,
+not just whatever name their local git config had), the full message, and a genuine link to the
+commit on GitHub. This sits alongside the existing local `git diff` capture (Source tab), not in
+place of it — one answers "what changed" from a diff taken at deploy time with no hosted API calls
+at all; the new piece answers "who, and where," from the provider itself.
+
+**Verified live end-to-end, no shortcuts**: registered a real GitHub OAuth App, wired its client
+ID/secret in as server-side env vars (the secret never reaches the browser — the token exchange
+happens entirely server-side), clicked through the actual GitHub authorize screen in a real logged-
+in browser, and confirmed the connection landed — `login: "skhumbuzo-bembe"` — both in the dashboard
+and via a direct API call. Queried the live database directly to confirm the stored access token is
+genuine AES-256-GCM ciphertext, no trace of the real token. Linked a real app to this very
+repository (`skhumbuzo-bembe/beacon-ota`) through the dashboard's live repo picker, deployed a test
+release carrying this session's own actual commit SHA, and confirmed the commit card rendered the
+real, correct commit message, author, avatar, and a working link back to GitHub — then rolled that
+test release back to keep the demo data clean. Also caught and fixed one real dev-only hiccup along
+the way (a stale webpack chunk after a hot-reload broke the callback page's first load) by simply
+retrying — confirmed it wasn't a logic bug by checking the exchange had never actually reached the
+server the first time. Re-ran the full 39-test suite against fresh Postgres, MySQL, and SQLite
+Bundling DBs with the new `apps.github_owner`/`github_repo` columns in place — all passing on every
+dialect, same as always.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via

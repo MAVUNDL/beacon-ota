@@ -28,6 +28,9 @@ export const apps = mysqlTable(
     autoRollbackCrashRateThreshold: double("auto_rollback_crash_rate_threshold"),
     autoRollbackObservationWindowMs: int("auto_rollback_observation_window_ms"),
     webhookUrl: text("webhook_url"),
+    // The GitHub repo this app's releases are linked to — see postgres.ts's doc comment.
+    githubOwner: text("github_owner"),
+    githubRepo: text("github_repo"),
     createdAt: datetime("created_at", { mode: "date", fsp: 3 })
       .notNull()
       .$defaultFn(() => new Date()),

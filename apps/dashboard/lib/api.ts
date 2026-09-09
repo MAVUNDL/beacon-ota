@@ -214,6 +214,23 @@ export const api = {
     },
   },
 
+  // OAuth-based integrations — GitHub today, the same generic credential vault ready for whatever
+  // comes next. Only one connected account per org (reconnecting replaces it), unlike the database
+  // vault's several-candidates-at-once shape — see packages/server/src/routes/integrations.ts.
+  integrations: {
+    github: {
+      status: () => request<{ configured: boolean; connected: boolean; login: string | null }>("/integrations/github/status"),
+      // Returns the URL to send the browser to — the caller does `window.location.href = url`,
+      // it isn't something `request()` can just follow itself (this leaves the app entirely).
+      authorize: () => request<{ url: string }>("/integrations/github/authorize"),
+      // Called from the callback page after GitHub redirects back with `?code=&state=`.
+      callback: (body: { code: string; state: string }) =>
+        request<{ connected: true; login: string }>("/integrations/github/callback", { method: "POST", json: body }),
+      disconnect: () => request<{ disconnected: true }>("/integrations/github", { method: "DELETE" }),
+      repos: () => request<{ repos: { owner: string; name: string; fullName: string; private: boolean }[] }>("/integrations/github/repos"),
+    },
+  },
+
   auth: {
     signup: (body: { orgName: string; name: string; email: string; password: string }) =>
       request<{ token: string; user: AuthUser; org: Organization }>("/auth/signup", {
@@ -243,6 +260,13 @@ export const api = {
         webhookUrl?: string | null;
       },
     ) => request<{ app: App }>(`/apps/${appId}/auto-rollback-config`, { method: "PATCH", json: body }),
+
+    // Links (or unlinks, passing both null) this app to a GitHub repo — see Settings >
+    // Integrations > GitHub. The server tests the org's stored GitHub connection can actually
+    // reach it before saving, so a stale/revoked connection surfaces immediately rather than
+    // silently linking a repo nothing can ever fetch commits from.
+    linkGithub: (appId: string, body: { owner: string | null; repo: string | null }) =>
+      request<{ app: App }>(`/apps/${appId}/github`, { method: "PATCH", json: body }),
 
     channels: {
       list: (appId: string) => request<{ channels: Channel[] }>(`/apps/${appId}/channels`),
@@ -453,6 +477,30 @@ export const api = {
           json: body,
         }),
     },
+
+    // Real commit detail fetched live from GitHub for this release's `commitSha` — who authored
+    // it (their actual GitHub identity, not just local git config), and a real link to the commit.
+    // Needs both the org connected to GitHub and this release's app linked to a repo; either
+    // missing (or GitHub itself erroring) comes back as `available: false` with a plain-English
+    // `reason`, never a thrown error the caller has to guess at. See
+    // packages/server/src/routes/integrations.ts.
+    commit: (releaseId: string) =>
+      request<
+        | {
+            available: true;
+            repoFullName: string;
+            commit: {
+              sha: string;
+              message: string;
+              htmlUrl: string;
+              authorName: string;
+              authorAvatarUrl: string | null;
+              authorLogin: string | null;
+              committedAt: string;
+            };
+          }
+        | { available: false; reason: string }
+      >(`/releases/${releaseId}/commit`),
   },
 
   qaSessions: {

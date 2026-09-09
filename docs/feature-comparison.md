@@ -38,6 +38,7 @@ staying open-source and self-hostable (nothing calls home).
 | Release notes + author shown to end users | ➖ | ✅ | ✅ `UpdateInfo.releaseNotes`/`.author`, verified live end-to-end (device API round-trip) |
 | Promote a release across channels (no re-upload) | ❌ | ✅ | ✅ `beacon releases promote` / `POST /releases/:id/promote` / dashboard "Promote to channel…" dialog — same signed bytes, verified live (identical hash + signature) |
 | CI/CD friendly | ✅ (CLI) | ✅ | ✅ `beacon deploy` CLI, scriptable, no vendor lock-in |
+| **🚀 Real GitHub integration** (OAuth connect, link a repo, live commit detail on releases) | ❌ | ❌ | ✅ a genuine "Authorize Beacon" OAuth App flow (not a pasted token), searchable repo picker from the account's real repos, and real commit author/message/link fetched live from GitHub for any release with a captured commit. Verified live end-to-end: real OAuth handshake, encrypted-at-rest token confirmed by querying the database directly, and a real release linked to this very repo rendering its actual commit |
 | Modern dashboard UI | ➖ | ✅ | ✅ Next.js 15 + Tailwind v4 + shadcn/ui |
 | Pricing | Free | Free tier + usage billing | Free, self-hosted (your infra costs only) |
 

@@ -9,6 +9,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Database,
+  Github,
   History,
   KeyRound,
   LayoutGrid,
@@ -200,6 +201,13 @@ export function AppSidebar({
             label="Database"
             collapsed={collapsed}
             active={pathname === "/settings/database"}
+          />
+          <NavLink
+            href="/settings/integrations"
+            icon={Github}
+            label="Integrations"
+            collapsed={collapsed}
+            active={pathname === "/settings/integrations"}
           />
         </div>
       </nav>

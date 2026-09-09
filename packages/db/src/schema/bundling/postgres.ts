@@ -39,6 +39,13 @@ export const apps = pgTable(
     autoRollbackCrashRateThreshold: doublePrecision("auto_rollback_crash_rate_threshold"),
     autoRollbackObservationWindowMs: integer("auto_rollback_observation_window_ms"),
     webhookUrl: text("webhook_url"),
+    // The GitHub repo this app's releases are linked to, e.g. owner "facebook", repo "react-native"
+    // — both null until an operator links one (packages/server/src/routes/integrations.ts). Which
+    // GitHub account/token can actually read it lives in the System DB's `credentials` vault
+    // (kind: "github"), not here; this is just "which repo", scoped per-app since one org can run
+    // several apps against different repos.
+    githubOwner: text("github_owner"),
+    githubRepo: text("github_repo"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .$defaultFn(() => new Date()),

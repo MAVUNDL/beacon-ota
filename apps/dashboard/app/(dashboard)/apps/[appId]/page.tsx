@@ -3,9 +3,10 @@
 import * as React from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowRight, GitBranch, Rocket, Smartphone } from "lucide-react";
+import { ArrowRight, Check, GitBranch, Github, Loader2, Rocket, Smartphone, Unlink } from "lucide-react";
+import { toast } from "sonner";
 
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { useApiQuery } from "@/lib/use-api-query";
 import { useBreadcrumbs } from "@/lib/breadcrumb-context";
 import { formatRelativeDate } from "@/lib/utils";
@@ -15,9 +16,131 @@ import { StatTile } from "@/components/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+/**
+ * "Link a repo" for real commit detail on this app's releases (Settings > Integrations > GitHub
+ * has to be connected first — this card says so plainly rather than pretending the picker works
+ * without it). Picking a repo re-validates the org's GitHub connection can actually reach it
+ * server-side before saving — see `PATCH /apps/:appId/github` in
+ * packages/server/src/routes/integrations.ts.
+ */
+function GitHubRepoCard({ appId, owner, repo, onLinked }: { appId: string; owner: string | null; repo: string | null; onLinked: () => void }) {
+  const { data: status } = useApiQuery(() => api.integrations.github.status(), []);
+  const [pickerOpen, setPickerOpen] = React.useState(false);
+  const [repos, setRepos] = React.useState<{ owner: string; name: string; fullName: string }[] | null>(null);
+  const [isLoadingRepos, setIsLoadingRepos] = React.useState(false);
+  const [isSaving, setIsSaving] = React.useState(false);
+
+  async function openPicker() {
+    setPickerOpen(true);
+    if (repos) return;
+    setIsLoadingRepos(true);
+    try {
+      const { repos: list } = await api.integrations.github.repos();
+      setRepos(list);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not load repositories");
+      setPickerOpen(false);
+    } finally {
+      setIsLoadingRepos(false);
+    }
+  }
+
+  async function selectRepo(nextOwner: string, nextRepo: string) {
+    setIsSaving(true);
+    try {
+      await api.apps.linkGithub(appId, { owner: nextOwner, repo: nextRepo });
+      toast.success(`Linked to ${nextOwner}/${nextRepo}`);
+      setPickerOpen(false);
+      onLinked();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not link this repo");
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function unlink() {
+    setIsSaving(true);
+    try {
+      await api.apps.linkGithub(appId, { owner: null, repo: null });
+      toast.success("Unlinked");
+      onLinked();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not unlink");
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
+        <div className="flex items-center gap-3">
+          <Github className="text-muted-foreground size-4" />
+          {owner && repo ? (
+            <span className="text-sm">
+              Linked to <span className="font-medium">{owner}/{repo}</span>
+            </span>
+          ) : (
+            <span className="text-muted-foreground text-sm">Not linked to a GitHub repo</span>
+          )}
+        </div>
+        {status?.connected ? (
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" disabled={isSaving} onClick={openPicker}>
+              {owner ? "Change repo" : "Link a repo"}
+            </Button>
+            {owner && (
+              <Button variant="ghost" size="sm" disabled={isSaving} onClick={unlink}>
+                <Unlink /> Unlink
+              </Button>
+            )}
+          </div>
+        ) : (
+          <Button asChild variant="outline" size="sm">
+            <Link href="/settings/integrations">Connect GitHub first</Link>
+          </Button>
+        )}
+      </CardContent>
+
+      <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
+        <DialogContent className="p-0">
+          <DialogHeader className="px-4 pt-4">
+            <DialogTitle>Link a GitHub repo</DialogTitle>
+          </DialogHeader>
+          <Command>
+            <CommandInput placeholder="Search repositories…" />
+            <CommandList>
+              {isLoadingRepos ? (
+                <div className="text-muted-foreground flex items-center justify-center gap-2 py-8 text-sm">
+                  <Loader2 className="size-4 animate-spin" /> Loading repositories…
+                </div>
+              ) : (
+                <>
+                  <CommandEmpty>No repositories found.</CommandEmpty>
+                  <CommandGroup>
+                    {(repos ?? []).map((r) => (
+                      <CommandItem key={r.fullName} value={r.fullName} onSelect={() => selectRepo(r.owner, r.name)}>
+                        {r.fullName === (owner && repo ? `${owner}/${repo}` : undefined) && <Check className="size-4" />}
+                        {r.fullName}
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                </>
+              )}
+            </CommandList>
+          </Command>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}
 
 function ChannelSummary({ channelId, appId }: { channelId: string; appId: string }) {
   const { data, isLoading } = useApiQuery(() => api.channels.releases.list(channelId, 5), [channelId]);
@@ -80,7 +203,7 @@ function ChannelSummary({ channelId, appId }: { channelId: string; appId: string
 export default function AppOverviewPage() {
   const { appId } = useParams<{ appId: string }>();
 
-  const { data: appData } = useApiQuery(() => api.apps.get(appId), [appId]);
+  const { data: appData, refetch: refetchApp } = useApiQuery(() => api.apps.get(appId), [appId]);
   const { data: channelsData, isLoading: isLoadingChannels, refetch: refetchChannels } = useApiQuery(
     () => api.apps.channels.list(appId),
     [appId],
@@ -120,6 +243,8 @@ export default function AppOverviewPage() {
           icon={Rocket}
         />
       </div>
+
+      {app && <GitHubRepoCard appId={appId} owner={app.githubOwner} repo={app.githubRepo} onLinked={refetchApp} />}
 
       <div>
         <div className="mb-3 flex items-center justify-between">

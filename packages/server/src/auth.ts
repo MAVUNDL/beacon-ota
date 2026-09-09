@@ -47,6 +47,32 @@ export async function verifySession(token: string): Promise<SessionClaims> {
   return payload as unknown as SessionClaims;
 }
 
+// ---------------------------------------------------------------------------
+// OAuth `state` — CSRF protection + carrying which org/user is connecting through a redirect to a
+// third party and back. This server keeps no session store between requests (dashboard sessions
+// are themselves stateless JWTs), so "state" can't just be a random value stashed in memory the
+// way a session-backed app would do it — it has to carry its own signed claims, the same trust
+// mechanism as a session JWT, just short-lived and single-purpose. Used today by the GitHub OAuth
+// flow (routes/integrations.ts); the shape is generic enough for whatever the next OAuth-based
+// integration needs.
+// ---------------------------------------------------------------------------
+
+export interface OAuthStateClaims {
+  orgId: string;
+  userId: string;
+}
+
+/** 10 minutes — generous for a human to actually click through GitHub's authorize page, short
+ *  enough that a leaked/logged `state` value is useless well before anyone could replay it. */
+export async function signOAuthState(claims: OAuthStateClaims): Promise<string> {
+  return new SignJWT({ ...claims }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime("10m").sign(secretKey);
+}
+
+export async function verifyOAuthState(token: string): Promise<OAuthStateClaims> {
+  const { payload } = await jwtVerify(token, secretKey);
+  return payload as unknown as OAuthStateClaims;
+}
+
 declare module "hono" {
   interface ContextVariableMap {
     session: SessionClaims;

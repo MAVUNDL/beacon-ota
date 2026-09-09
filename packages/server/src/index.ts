@@ -15,6 +15,7 @@ import { orgsRoutes } from "./routes/orgs.js";
 import { qaSessionRoutes } from "./routes/qaSessions.js";
 import { systemRoutes } from "./routes/system.js";
 import { setupRoutes } from "./routes/setup.js";
+import { integrationsRoutes } from "./routes/integrations.js";
 import { startRolloutRampScheduler } from "./lib/rolloutRampScheduler.js";
 import { startScheduledReleaseScheduler } from "./lib/scheduledReleaseScheduler.js";
 
@@ -66,7 +67,7 @@ api.route("/", setupRoutes);
 // including the device API's — confirmed via a real device failing to check for updates with
 // requireSession's "Missing bearer token" instead of ever reaching deviceApiRoutes. Explicit
 // patterns below have no such ambiguity: each only matches the real paths it names.
-for (const pattern of ["/apps", "/apps/*", "/channels/*", "/releases/*", "/orgs/*", "/qa-sessions/*", "/system/*", "/credentials/*"]) {
+for (const pattern of ["/apps", "/apps/*", "/channels/*", "/releases/*", "/orgs/*", "/qa-sessions/*", "/system/*", "/credentials/*", "/integrations/*"]) {
   api.use(pattern, requireSession);
 }
 for (const pattern of ["/check-for-update", "/report-status"]) {
@@ -96,6 +97,7 @@ api.route("/", releaseRoutes);
 api.route("/orgs", orgsRoutes);
 api.route("/", qaSessionRoutes);
 api.route("/", systemRoutes);
+api.route("/", integrationsRoutes);
 api.route("/", deviceApiRoutes);
 
 app.route("/api/v1", api);
