@@ -412,19 +412,12 @@ export default function DatabaseSettingsPage() {
         <Skeleton className="h-16" />
       ) : health ? (
         <Card>
-          <CardContent className="grid gap-2 py-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <DatabaseIcon className="text-muted-foreground size-4" />
-              <span className="text-sm">System DB (auth, orgs — fixed at deploy time)</span>
-              <Badge variant="outline">{DRIVER_LABEL[health.dbDriver] ?? health.dbDriver}</Badge>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <DatabaseIcon className="text-muted-foreground size-4" />
-              <span className="text-sm">Bundling DB (apps, releases — connect below)</span>
-              <Badge variant={health.bundlingConfigured ? "success" : "destructive"}>
-                {health.bundlingConfigured ? (DRIVER_LABEL[health.bundlingDriver] ?? health.bundlingDriver) : "Not connected"}
-              </Badge>
-            </div>
+          <CardContent className="flex flex-wrap items-center gap-3 py-4">
+            <DatabaseIcon className="text-muted-foreground size-4" />
+            <span className="text-sm">This server is currently running on</span>
+            <Badge variant={health.bundlingConfigured ? "success" : "destructive"}>
+              {health.bundlingConfigured ? (DRIVER_LABEL[health.bundlingDriver] ?? health.bundlingDriver) : "Not connected"}
+            </Badge>
           </CardContent>
         </Card>
       ) : null}
@@ -445,18 +438,10 @@ export default function DatabaseSettingsPage() {
           <Card>
             <CardContent className="text-muted-foreground grid gap-2 py-4 text-sm">
               <p>
-                Every connection here is a candidate <span className="text-foreground font-medium">Bundling DB</span> — where
-                apps, releases, and device data live. Saving one tests it and stores it{" "}
+                Every connection here is where your apps, releases, and device data live. Saving one tests it and stores it{" "}
                 <span className="text-foreground font-medium">encrypted at rest</span>; hitting{" "}
                 <span className="text-foreground font-medium">Activate</span> tests it again, runs any pending migrations, and
                 swaps the server&apos;s live connection to it — immediately, no restart.
-              </p>
-              <p>
-                The <span className="text-foreground font-medium">System DB</span> above (auth, orgs, this vault itself) is
-                different: it&apos;s a fixed, boot-time deployment detail (
-                <code className="font-mono text-xs">BEACON_DB_DRIVER</code>/<code className="font-mono text-xs">DATABASE_URL</code>),
-                the same as it&apos;s always been — nothing about it needs to change while the server runs, so there&apos;s no
-                Activate button for it.
               </p>
             </CardContent>
           </Card>
