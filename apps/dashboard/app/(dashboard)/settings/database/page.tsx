@@ -226,9 +226,12 @@ function SavedConnections({ onActivated }: { onActivated: () => void }) {
     setIsActivating(true);
     try {
       await api.credentials.database.activate(activateTarget.id);
-      toast.success(`"${activateTarget.name}" is now the active Bundling DB — migrated and live, no restart needed`);
+      toast.success(`"${activateTarget.name}" is now the active Bundling DB — reloading to pull in its data…`);
       setActivateTarget(null);
-      onActivated();
+      // A real full reload, not just re-fetching this page's own queries — the sidebar's app list,
+      // every other open tab's data, everything the dashboard has already fetched needs to reflect
+      // the newly-active database, and there's no shared query cache here to invalidate piecemeal.
+      window.setTimeout(() => onActivated(), 600);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not activate this connection");
     } finally {
@@ -394,10 +397,12 @@ export default function DatabaseSettingsPage() {
 
   const { data: health, isLoading: healthLoading } = useApiQuery(() => api.system.health(), []);
   const [connectionsKey, setConnectionsKey] = React.useState(0);
-  // Bumped on activation too, so the Schema/Migrations tabs re-fetch against whichever Bundling DB
-  // just became active instead of showing a stale snapshot of the one before it.
-  const [bundlingEpoch, setBundlingEpoch] = React.useState(0);
-  const refreshAfterActivate = React.useCallback(() => setBundlingEpoch((e) => e + 1), []);
+  // A real full page reload, not a client-side re-fetch — activating a database changes what
+  // every other part of the dashboard (the sidebar's app list, this very page's own health card,
+  // any other open tab's data) should be showing, and there's no shared query cache here to
+  // invalidate piecemeal. Reloading this same URL keeps the operator on the Database page, with
+  // everything reflecting the newly-active Bundling DB.
+  const refreshAfterActivate = React.useCallback(() => window.location.reload(), []);
 
   return (
     <div className="grid gap-6">
@@ -447,11 +452,11 @@ export default function DatabaseSettingsPage() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="schema" key={`schema-${bundlingEpoch}`}>
+        <TabsContent value="schema">
           <SchemaBrowser />
         </TabsContent>
 
-        <TabsContent value="migrations" key={`migrations-${bundlingEpoch}`}>
+        <TabsContent value="migrations">
           <MigrationsHistory />
         </TabsContent>
       </Tabs>

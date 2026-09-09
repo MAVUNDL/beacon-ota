@@ -372,9 +372,26 @@ schema/migrations introspection endpoints — added two passes ago, tested live 
 — would have 500'd the instant an operator's Bundling DB was SQLite; fixed and confirmed working
 across all three. Also live-verified end-to-end in the real browser and the real CLI: activated a
 saved credential against the running dev server with zero downtime and all existing data intact,
-confirmed a connection saved from the dashboard shows up in `beacon db list` and vice versa, and
-confirmed the dashboard's setup gate renders the normal app straight through when already configured
-rather than getting in the way.
+confirmed a connection saved from the dashboard shows up in `beacon db list` and vice versa.
+
+A thirteenth pass actually walked the fresh-install flow end to end in a real, fully isolated
+instance (separate ports, separate System DB, a genuinely never-migrated Bundling DB — the real dev
+environment was never touched) and found the previous pass's setup UX was backwards: a full-screen
+"setup wizard" gated the *entire* dashboard, including login, behind a Bundling DB being connected
+first — so a brand new operator couldn't even create their admin account until they'd already
+solved the database question. The actual desired flow is simpler and more ordinary: register and
+log in regardless (System DB only, unaffected either way), see a real, honest empty state on the
+Apps page distinguishing "no database connected yet" from "no apps created yet" (they look
+identical from a raw 503 if you don't check for it), connect one from Settings → Database exactly
+like an already-running instance would, and have the whole dashboard genuinely reload once activated
+so every already-fetched screen — the sidebar's app list included — reflects the newly-live
+database. Removed the blocking setup gate entirely in favor of that. **Verified live**, actually
+registering a brand new organization against a real empty instance, in the real browser: signup
+worked immediately with no database connected, the Apps page correctly read "No database connected
+yet" (not the misleading "No apps yet"), connecting and activating a fresh SQLite Bundling DB from
+Settings reloaded the dashboard and the Apps page flipped to the real "No apps yet" state, and
+creating an app, then shipping a real signed release to it, both worked exactly as they do on an
+already-configured instance.
 
 ## Honest limitations
 
