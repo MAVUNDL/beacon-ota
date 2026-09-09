@@ -13,6 +13,7 @@ import { resolveApp, resolveChannel } from "../resolve.js";
 interface DeployOpts {
   app?: string;
   channel?: string;
+  channelId?: string;
   bundle: string;
   targetVersion: string;
   rollout: string;
@@ -22,6 +23,7 @@ interface DeployOpts {
   allowSecrets: boolean;
   activateAt?: string;
   apiUrl?: string;
+  token?: string;
 }
 
 // Keep in lockstep with the server's own cap (packages/server/src/routes/releases.ts's
@@ -50,6 +52,25 @@ function detectCommitSha(): string | null {
       .toString()
       .trim();
     return GIT_SHA_RE.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Best-effort `HEAD`'s commit subject line — used as `--description`'s default so a CI/CD
+ *  pipeline gets a real, meaningful release note ("Fix banner color on Android") for free instead
+ *  of an empty one, the same reason a real CI/CD workflow would otherwise pipe `git log -1
+ *  --pretty=format:%s` into a release-notes flag by hand. Null (not an error) for anything that
+ *  isn't a git checkout. */
+function detectCommitSubject(): string | null {
+  try {
+    const subject = execFileSync("git", ["log", "-1", "--pretty=format:%s"], {
+      cwd: process.cwd(),
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .toString()
+      .trim();
+    return subject || null;
   } catch {
     return null;
   }
@@ -171,11 +192,19 @@ export function registerDeployCommand(program: Command): void {
     )
     .option("--app <slug>", "App slug (defaults to .beaconrc.json's appSlug)")
     .option("--channel <name>", "Channel name (defaults to .beaconrc.json's defaultChannel)")
+    .option(
+      "--channel-id <uuid>",
+      "Channel id to deploy to directly, skipping the app/channel slug lookup. Required when " +
+        "authenticating with a CI deploy key (--token/BEACON_API_TOKEN) instead of `beacon login` — " +
+        "a CI key can create releases but can't list apps/channels, so it needs to already know the " +
+        "target channel's id (run `beacon channel list --app <slug>` once while logged in to get it, " +
+        "then store it alongside the CI token as a pipeline secret/variable).",
+    )
     .requiredOption("--bundle <path>", "Path to the JS bundle file to upload")
     .option("--target-version <range>", 'Semver range this release targets, e.g. ">=1.2.0 <2.0.0"', "*")
     .option("--rollout <percentage>", "Initial rollout percentage (0-100)", "10")
     .option("--mandatory", "Mark this release as mandatory", false)
-    .option("--description <text>", "Release notes / description")
+    .option("--description <text>", "Release notes / description (defaults to HEAD's commit subject line, if this is a git checkout)")
     .option(
       "--commit <sha>",
       "Git commit this release was built from (defaults to `git rev-parse HEAD` in the current directory, best-effort)",
@@ -190,8 +219,9 @@ export function registerDeployCommand(program: Command): void {
       "Upload now, but don't go live until this time (ISO 8601, e.g. 2026-01-01T09:00:00Z) — invisible to devices until then, same as a pending approval",
     )
     .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .option("--token <token>", "CI deploy key (overrides BEACON_API_TOKEN and any stored `beacon login` session)")
     .action(async (opts: DeployOpts) => {
-      const { client, resolved } = buildClient({ apiUrl: opts.apiUrl, app: opts.app, channel: opts.channel });
+      const { client, resolved } = buildClient({ apiUrl: opts.apiUrl, app: opts.app, channel: opts.channel, token: opts.token });
 
       if (!existsSync(opts.bundle)) fail(`Bundle file not found: ${opts.bundle}`);
       if (!statSync(opts.bundle).isFile()) fail(`Not a file: ${opts.bundle}`);
@@ -209,8 +239,20 @@ export function registerDeployCommand(program: Command): void {
       }
 
       const spinner = ora("Resolving app & channel").start();
-      const app = await resolveApp(client, resolved.appSlug);
-      const channel = await resolveChannel(client, app.id, resolved.defaultChannel);
+      // A CI deploy key (unlike a real dashboard session) can create releases but can't list
+      // apps/channels — see auth.ts's `requireSessionOrCiKey` doc comment for why that's a
+      // deliberate boundary, not an oversight. `--channel-id` skips both lookups entirely for
+      // exactly that case; a human running this with a real login never needs it.
+      const appLabel = opts.app ?? "(app)";
+      const channelLabel = opts.channelId ? opts.channelId : (resolved.defaultChannel ?? "(channel)");
+      let channelId: string;
+      if (opts.channelId) {
+        channelId = opts.channelId;
+      } else {
+        const app = await resolveApp(client, resolved.appSlug);
+        const channel = await resolveChannel(client, app.id, resolved.defaultChannel);
+        channelId = channel.id;
+      }
 
       // Real source, not the bundle: best-effort, entirely local (no hosted git provider API, no
       // token) — see packages/server/src/lib/sourceDiff.ts for the full rationale. Diffed against
@@ -224,7 +266,7 @@ export function registerDeployCommand(program: Command): void {
       const commitSha = opts.commit ?? detectCommitSha();
       let sourcePatch: string | null = null;
       if (commitSha) {
-        const { releases: recentReleases } = await client.get<{ releases: Release[] }>(`/channels/${channel.id}/releases`, {
+        const { releases: recentReleases } = await client.get<{ releases: Release[] }>(`/channels/${channelId}/releases`, {
           limit: 20,
         });
         for (const candidate of recentReleases) {
@@ -245,7 +287,7 @@ export function registerDeployCommand(program: Command): void {
       const projectFilesJson = projectFiles ? JSON.stringify(projectFiles) : null;
 
       const fileName = basename(opts.bundle);
-      spinner.text = `Uploading ${fileName} to ${app.slug}/${channel.name}`;
+      spinner.text = `Uploading ${fileName} to ${appLabel}/${channelLabel}`;
 
       const bundleBuf = readFileSync(opts.bundle);
       const form = new FormData();
@@ -253,7 +295,8 @@ export function registerDeployCommand(program: Command): void {
       form.append("targetAppVersion", opts.targetVersion);
       form.append("rolloutPercentage", String(rolloutNum));
       if (opts.mandatory) form.append("isMandatory", "true");
-      if (opts.description) form.append("description", opts.description);
+      const description = opts.description ?? detectCommitSubject() ?? undefined;
+      if (description) form.append("description", description);
       if (commitSha) form.append("commitSha", commitSha);
       if (sourcePatch) form.append("sourcePatch", sourcePatch);
       if (projectFilesJson) form.append("projectFiles", projectFilesJson);
@@ -261,8 +304,8 @@ export function registerDeployCommand(program: Command): void {
       if (activateAtIso) form.append("activateAt", activateAtIso);
 
       try {
-        const { release } = await client.postForm<{ release: Release }>(`/channels/${channel.id}/releases`, form);
-        spinner.succeed(`Deployed release #${release.label} to ${app.slug}/${channel.name}`);
+        const { release } = await client.postForm<{ release: Release }>(`/channels/${channelId}/releases`, form);
+        spinner.succeed(`Deployed release #${release.label} to ${appLabel}/${channelLabel}`);
         printReleaseSummary(release);
         if (release.secretScanFindings && release.secretScanFindings.length > 0) {
           console.log(pc.yellow(`⚠ ${release.secretScanFindings.length} possible secret(s) found in this bundle:`));

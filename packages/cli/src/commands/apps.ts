@@ -1,6 +1,6 @@
 import { Command, Option } from "commander";
 import pc from "picocolors";
-import type { App } from "@beacon/shared";
+import type { App, ApiKey, ApiKeyScope } from "@beacon/shared";
 import { buildClient, fail } from "../context.js";
 import { printKeyValue, printTable } from "../format.js";
 import { resolveApp } from "../resolve.js";
@@ -138,6 +138,82 @@ export function registerAppsCommands(program: Command): void {
       } catch (err) {
         fail(err instanceof Error ? err.message : String(err));
       }
+    });
+
+  // -------------------------------------------------------------------------------------------
+  // API keys — "device" (the RN SDK's check-for-update/report-status; the only kind until CI/CD
+  // support) and "ci" (a pipeline's non-interactive `beacon deploy` — see auth.ts's
+  // `requireSessionOrCiKey` on the server and this CLI's `BEACON_API_TOKEN`/`--token` support).
+  // Mounted at `/apps/:appId/api-keys` on the server but scoped by orgId, not appId, underneath
+  // (see apps.ts's own doc comment there) — any real app slug in this org works as the path
+  // placeholder, so this command still asks for `--app` purely to resolve one to anchor the URL.
+  // -------------------------------------------------------------------------------------------
+  const apiKeys = apps.command("api-keys").description("Manage device and CI/CD API keys");
+
+  apiKeys
+    .command("list")
+    .description("List this org's API keys (GET /apps/:appId/api-keys)")
+    .requiredOption("--app <slug>", "Any app slug in this org — keys are org-scoped, not per-app")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: { app: string; apiUrl?: string }) => {
+      const { client } = buildClient({ apiUrl: opts.apiUrl, app: opts.app });
+      const resolvedApp = await resolveApp(client, opts.app);
+      const { apiKeys: rows } = await client.get<{ apiKeys: ApiKey[] }>(`/apps/${resolvedApp.id}/api-keys`);
+      if (rows.length === 0) {
+        console.log(pc.dim("No API keys yet. Create one with `beacon apps api-keys create`."));
+        return;
+      }
+      printTable(
+        ["NAME", "SCOPE", "PREFIX", "CREATED", "STATUS"],
+        rows.map((k) => [
+          k.name,
+          k.scope,
+          `${k.keyPrefix}…`,
+          new Date(k.createdAt).toLocaleString(),
+          k.revokedAt ? pc.red("revoked") : pc.green("active"),
+        ]),
+      );
+    });
+
+  apiKeys
+    .command("create")
+    .description("Create a new API key — the full key is shown once, right after creation (POST /apps/:appId/api-keys)")
+    .requiredOption("--app <slug>", "Any app slug in this org — keys are org-scoped, not per-app")
+    .requiredOption("--name <name>", "A name to recognize this key by later")
+    .addOption(
+      new Option("--scope <scope>", "device (RN SDK check-ins) or ci (a pipeline's `beacon deploy`)")
+        .choices(["device", "ci"])
+        .default("device"),
+    )
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: { app: string; name: string; scope: ApiKeyScope; apiUrl?: string }) => {
+      const { client } = buildClient({ apiUrl: opts.apiUrl, app: opts.app });
+      const resolvedApp = await resolveApp(client, opts.app);
+      const { apiKey, key } = await client.post<{ apiKey: ApiKey; key: string }>(`/apps/${resolvedApp.id}/api-keys`, {
+        name: opts.name,
+        scope: opts.scope,
+      });
+      console.log(pc.green(`✔ Created "${apiKey.name}" (${apiKey.scope})`));
+      printKeyValue({ id: apiKey.id, scope: apiKey.scope, key });
+      console.log(pc.dim("  This is the only time the full key is shown — store it somewhere safe now."));
+      if (opts.scope === "ci") {
+        console.log(
+          pc.dim(
+            "  For CI/CD: store this as a pipeline secret and set BEACON_API_TOKEN to it — see `beacon deploy --help` for --channel-id, which a CI key needs since it can't list apps/channels.",
+          ),
+        );
+      }
+    });
+
+  apiKeys
+    .command("revoke")
+    .description("Revoke an API key immediately (DELETE /apps/api-keys/:keyId)")
+    .requiredOption("--id <id>", "Key id (see `beacon apps api-keys list`)")
+    .option("--api-url <url>", "Dashboard API base URL (overrides stored config)")
+    .action(async (opts: { id: string; apiUrl?: string }) => {
+      const { client } = buildClient({ apiUrl: opts.apiUrl });
+      await client.delete(`/apps/api-keys/${opts.id}`);
+      console.log(pc.green("✔ Revoked"));
     });
 
   // -------------------------------------------------------------------------------------------

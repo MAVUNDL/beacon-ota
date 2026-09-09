@@ -1,0 +1,83 @@
+# Copy this file to `.github/workflows/beacon-deploy.yml` in your React Native app's own repo
+# (not this monorepo) to auto-deploy every push to `main` as a new Beacon release.
+#
+# One-time setup:
+#   1. Create a CI-scoped deploy key (never a real login session) — either from the dashboard
+#      (Settings -> API keys -> New key -> scope "CI/CD") or:
+#        beacon apps api-keys create --app <your-app-slug> --name "GitHub Actions" --scope ci
+#   2. Look up the channel id you want this pipeline to deploy to (a CI key can't list apps/
+#      channels by slug — see the note below — so you need the raw uuid, once):
+#        beacon channel list --app <your-app-slug>
+#   3. In your GitHub repo: Settings -> Secrets and variables -> Actions -> New repository secret
+#        BEACON_API_TOKEN = <the key from step 1>
+#   4. Adjust BEACON_API_URL below to your own Beacon server, and --channel-id to match step 2.
+#
+# What this key can and can't do (see the root README's "CI/CD" section for why): it can create
+# releases on the one channel id you give it, and nothing else — it can't list apps/channels by
+# slug (hence --channel-id instead of --app/--channel below), and it can't approve, reject,
+# promote, or adjust the rollout of any release, including its own. A release lands exactly the
+# way you configured that channel (immediately live, or `pending_approval` for a human to act on)
+# — this token cannot change that.
+name: Deploy to Beacon
+
+on:
+  push:
+    branches: [main]
+    # Only run when the JS actually changed — adjust to your project's bundle-affecting paths.
+    paths:
+      - "src/**"
+      - "package.json"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A shallow (depth-1) clone is the actions/checkout default and won't have the previous
+          # commit locally, so `beacon deploy`'s own local `git diff` capture (the dashboard's
+          # "Source" tab) will be empty for CI-triggered deploys. Fetch a bit of history if you
+          # want that tab populated; omit this if you don't need it.
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Bundle the app (React Native / Metro release JS bundle)
+        run: |
+          npx react-native bundle \
+            --platform android \
+            --dev false \
+            --entry-file index.js \
+            --bundle-output ./build/index.android.bundle
+
+      - name: Install the Beacon CLI
+        run: npm install -g @beacon/cli
+
+      - name: Deploy to Beacon
+        env:
+          # Never `beacon login` in CI — a CI-scoped key is deliberately more limited than a real
+          # session (see the comment at the top of this file), so a leaked Actions log or a
+          # compromised runner can't be used to approve/reject/promote releases, only ship new ones.
+          BEACON_API_TOKEN: ${{ secrets.BEACON_API_TOKEN }}
+          BEACON_API_URL: https://beacon.your-domain.com/api/v1
+        run: |
+          beacon deploy \
+            --channel-id 00000000-0000-0000-0000-000000000000 \
+            --bundle ./build/index.android.bundle \
+            --rollout 100
+        # --channel-id (a raw uuid, from the one-time setup above), not --app/--channel by slug —
+        # a CI-scoped key is deliberately unable to hit the routes slug resolution needs
+        # (GET /apps, /apps/:id/channels). No --token flag needed either — BEACON_API_TOKEN is
+        # picked up automatically, and takes precedence over any ~/.beacon/config.json a
+        # self-hosted runner happens to have lying around from someone's interactive
+        # `beacon login`. See packages/cli/src/config.ts's resolveConfig() for the full
+        # precedence order.
+        #
+        # --description is optional — when omitted, beacon deploy fills it in from this commit's
+        # own subject line (`git log -1 --pretty=format:%s`), so the release list reads like a
+        # changelog with zero extra flags.

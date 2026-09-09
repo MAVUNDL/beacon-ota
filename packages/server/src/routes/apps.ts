@@ -233,13 +233,16 @@ appsRoutes.get("/:appId/api-keys", async (c) => {
   return c.json({ apiKeys: rows.map(({ keyHash: _omit, ...rest }) => rest) });
 });
 
-const CreateApiKeySchema = z.object({ name: z.string().min(1) });
+// "device" (default, backward compatible) — the RN SDK's check-for-update/report-status calls.
+// "ci" — a pipeline's non-interactive `beacon deploy` (see auth.ts's `requireSessionOrCiKey`).
+const CreateApiKeySchema = z.object({ name: z.string().min(1), scope: z.enum(["device", "ci"]).default("device") });
 
 appsRoutes.post("/:appId/api-keys", zValidator("json", CreateApiKeySchema), async (c) => {
   const orgId = c.get("orgId");
   const { fullKey, prefix, hash } = generateApiKey();
+  const { name, scope } = c.req.valid("json");
 
-  const row = await systemInsertReturning<ApiKeyRow>(apiKeysTable, { orgId, name: c.req.valid("json").name, keyPrefix: prefix, keyHash: hash });
+  const row = await systemInsertReturning<ApiKeyRow>(apiKeysTable, { orgId, name, scope, keyPrefix: prefix, keyHash: hash });
 
   // The full key is only ever returned once — the server never stores or shows it again.
   const { keyHash: _omit, ...safeRow } = row;

@@ -59,3 +59,12 @@ export type QaSessionStatusValue = (typeof QA_SESSION_STATUS_VALUES)[number];
 // `credentials` table doc comment.
 export const CREDENTIAL_KIND_VALUES = ["database", "github"] as const;
 export type CredentialKindValue = (typeof CREDENTIAL_KIND_VALUES)[number];
+
+// `apiKeys.scope` — "device" (the original, only kind until now: the RN SDK's check-for-update/
+// report-status calls, X-Beacon-Key header) vs "ci" (a pipeline's non-interactive `beacon deploy`,
+// Authorization: Bearer header — see `requireSessionOrCiKey` in packages/server/src/auth.ts). Two
+// genuinely different trust boundaries sharing one table because the underlying mechanism (a
+// hashed, revocable, named bearer credential) is identical either way; only what it's allowed to
+// do differs, and that's exactly what this column gates.
+export const API_KEY_SCOPE_VALUES = ["device", "ci"] as const;
+export type ApiKeyScopeValue = (typeof API_KEY_SCOPE_VALUES)[number];

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { relations } from "drizzle-orm";
 import { datetime, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
-import type { CredentialKindValue, UserRoleValue } from "../../enums.js";
+import type { ApiKeyScopeValue, CredentialKindValue, UserRoleValue } from "../../enums.js";
 
 /** MySQL dialect of the System DB — see `postgres.ts` in this same folder for the full doc
  *  comment on why this database is split from the Bundling DB. `varchar(36)` (not `text`) on any
@@ -50,6 +50,8 @@ export const apiKeys = mysqlTable("api_keys", {
   name: text("name").notNull(),
   keyPrefix: text("key_prefix").notNull(),
   keyHash: text("key_hash").notNull(),
+  // "device" or "ci" — see enums.ts's doc comment.
+  scope: text("scope").notNull().default("device").$type<ApiKeyScopeValue>(),
   createdAt: datetime("created_at", { mode: "date", fsp: 3 })
     .notNull()
     .$defaultFn(() => new Date()),

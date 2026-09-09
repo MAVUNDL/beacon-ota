@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { relations } from "drizzle-orm";
 import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import type { CredentialKindValue, UserRoleValue } from "../../enums.js";
+import type { ApiKeyScopeValue, CredentialKindValue, UserRoleValue } from "../../enums.js";
 
 /** SQLite dialect of the System DB — see `postgres.ts` in this same folder for the full doc
  *  comment on why this database is split from the Bundling DB. `integer(..., { mode:
@@ -49,6 +49,8 @@ export const apiKeys = sqliteTable("api_keys", {
   name: text("name").notNull(),
   keyPrefix: text("key_prefix").notNull(),
   keyHash: text("key_hash").notNull(),
+  // "device" or "ci" — see enums.ts's doc comment.
+  scope: text("scope").notNull().default("device").$type<ApiKeyScopeValue>(),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

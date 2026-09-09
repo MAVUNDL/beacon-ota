@@ -6,7 +6,7 @@ import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { getSystemDriver, getBundlingDriver, isBundlingConfigured, markBundlingBootProbeResult, probeBundlingSchemaReady } from "@beacon/db";
 import { env } from "./env.js";
-import { requireApiKey, requireSession } from "./auth.js";
+import { requireApiKey, requireSession, requireSessionOrCiKey } from "./auth.js";
 import { authRoutes } from "./routes/auth.js";
 import { appsRoutes } from "./routes/apps.js";
 import { releaseRoutes } from "./routes/releases.js";
@@ -67,12 +67,19 @@ api.route("/", setupRoutes);
 // including the device API's — confirmed via a real device failing to check for updates with
 // requireSession's "Missing bearer token" instead of ever reaching deviceApiRoutes. Explicit
 // patterns below have no such ambiguity: each only matches the real paths it names.
-for (const pattern of ["/apps", "/apps/*", "/channels/*", "/releases/*", "/orgs/*", "/qa-sessions/*", "/system/*", "/credentials/*", "/integrations/*"]) {
+for (const pattern of ["/apps", "/apps/*", "/releases/*", "/orgs/*", "/qa-sessions/*", "/system/*", "/credentials/*", "/integrations/*"]) {
   api.use(pattern, requireSession);
 }
 for (const pattern of ["/check-for-update", "/report-status"]) {
   api.use(pattern, requireApiKey);
 }
+// "/channels/*" is the one path a CI/CD pipeline needs — `POST /channels/:id/releases` (deploy)
+// and `GET /channels/:id/releases` (the CLI's own recent-releases lookup for its source-diff
+// heuristic) — so it gets the dual-auth middleware instead of a bare dashboard-only session check.
+// A real human dashboard session still works here exactly as before; a `scope: "ci"` API key is
+// the addition. See auth.ts's `requireSessionOrCiKey` doc comment for why this is deliberately
+// narrower than the rest of the session-gated surface.
+api.use("/channels/*", requireSessionOrCiKey);
 
 // Everything that reads/writes actual release data needs a working, migrated Bundling DB — a
 // brand new install has neither yet (see `@beacon/db`'s `bundlingClient.ts`). Gated here, once,

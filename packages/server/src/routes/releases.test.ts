@@ -1311,6 +1311,55 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(entry).toBeTruthy();
     expect(entry.actorName).toBeNull(); // system-initiated, not a dashboard session
   });
+
+  it("a CI-scoped deploy key can create a release with no dashboard session at all, recorded as CI in the audit log", async () => {
+    const ciKey = await ciApiKeyFor(ctx, "github-actions");
+
+    // No `token` at all here — a real CI pipeline never has a dashboard session, only this key,
+    // sent the same way a session JWT would be (Authorization: Bearer), per requireSessionOrCiKey.
+    const res = await app.request(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ciKey}` },
+      body: releaseBundle("ci-deploy-target"),
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const body: any = await res.json();
+    expect(res.status).toBe(201);
+    expect(body.release.createdByUserId).toBeNull(); // no human behind this deploy
+
+    const log = await jsonRequest(`/api/v1/apps/${ctx.appId}/audit-log?limit=500`, { token: ctx.token });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const entry = (log.body.entries as any[]).find((e) => e.action === "release.create" && e.targetId === body.release.id);
+    expect(entry).toBeTruthy();
+    expect(entry.actorName).toBeNull(); // CI-initiated, same "no human" shape as a system action
+    expect(entry.metadata.deployedVia).toBe("ci");
+    expect(entry.metadata.ciKeyName).toBe("github-actions");
+  });
+
+  it("a device-scoped key cannot deploy, and a CI-scoped key cannot check for updates — scopes are enforced both ways", async () => {
+    const deviceKey = await deviceApiKeyFor(ctx);
+    const deviceKeyDeployAttempt = await app.request(`/api/v1/channels/${ctx.productionChannelId}/releases`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${deviceKey}` },
+      body: releaseBundle("device-key-should-not-deploy"),
+    });
+    expect(deviceKeyDeployAttempt.status).toBe(401);
+
+    const ciKey = await ciApiKeyFor(ctx, "scope-cross-check");
+    const ciKeyCheckForUpdateAttempt = await app.request("/api/v1/check-for-update", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-beacon-key": ciKey },
+      body: JSON.stringify({
+        appId: ctx.appId,
+        channel: "production",
+        currentVersion: "1.0",
+        currentLabel: 0,
+        deviceId: "scope-cross-check-device",
+        platform: "android",
+      }),
+    });
+    expect(ciKeyCheckForUpdateAttempt.status).toBe(401);
+  });
 });
 
 /** Device-facing routes are authenticated by API key, not the dashboard session — mints a real
@@ -1321,6 +1370,19 @@ async function deviceApiKeyFor(ctx: AuthedContext): Promise<string> {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${ctx.token}` },
     body: JSON.stringify({ name: "test-key" }),
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const body: any = await res.json();
+  return body.key as string;
+}
+
+/** A `scope: "ci"` key, for the deploy-token tests — same minting route as a device key, just with
+ *  the scope a real CI/CD pipeline would actually request. */
+async function ciApiKeyFor(ctx: AuthedContext, name: string): Promise<string> {
+  const res = await app.request(`/api/v1/apps/${ctx.appId}/api-keys`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${ctx.token}` },
+    body: JSON.stringify({ name, scope: "ci" }),
   });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const body: any = await res.json();

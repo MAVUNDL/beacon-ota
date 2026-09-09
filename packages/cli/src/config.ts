@@ -82,20 +82,31 @@ export interface ResolveConfigFlags {
   apiUrl?: string;
   appSlug?: string;
   channel?: string;
+  token?: string;
 }
 
 /**
- * Layers config sources as documented in the CLI's README: CLI flags > `.beaconrc.json` (cwd) >
- * `~/.beacon/config.json` > hardcoded defaults. `apiUrl`/`token` only ever live in the global
- * config (set by `beacon login`); `appSlug`/`defaultChannel` only ever live in the project config
- * (set by `beacon init`) — each field simply falls through the layers where it can exist.
+ * Layers config sources as documented in the CLI's README: CLI flags > `BEACON_API_TOKEN` env var
+ * > `.beaconrc.json` (cwd) > `~/.beacon/config.json` > hardcoded defaults. `apiUrl`/`token` only
+ * ever live in the global config by default (set by an interactive `beacon login`);
+ * `appSlug`/`defaultChannel` only ever live in the project config (set by `beacon init`) — each
+ * field simply falls through the layers where it can exist.
+ *
+ * The env var (and `--token` flag, threaded through by whichever command declares it) exist
+ * specifically for CI/CD: a pipeline has no interactive terminal to run `beacon login` in, and
+ * shouldn't have a human's own session token baked into it anyway — a `scope: "ci"` deploy key
+ * (Settings > API keys, or `beacon apps api-keys create --scope ci`) goes here instead, read from
+ * a secret the pipeline injects as an environment variable. Checked *before* the global config
+ * file so a CI environment that happens to share a filesystem with a human's `~/.beacon/config.json`
+ * (a self-hosted runner, say) still uses the pipeline's own credential, not whoever last ran
+ * `beacon login` on that machine.
  */
 export function resolveConfig(flags: ResolveConfigFlags = {}): ResolvedConfig {
   const project = readProjectConfig() ?? {};
   const global = readGlobalConfig();
   return {
     apiUrl: flags.apiUrl ?? global.apiUrl ?? DEFAULT_API_URL,
-    token: global.token,
+    token: flags.token ?? process.env.BEACON_API_TOKEN ?? global.token,
     appSlug: flags.appSlug ?? project.appSlug,
     defaultChannel: flags.channel ?? project.defaultChannel,
   };

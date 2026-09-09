@@ -71,13 +71,16 @@ export async function exchangeCodeForToken(code: string): Promise<GitHubIdentity
 
 /** Thin wrapper over GitHub's REST API — every call site here needs the same auth header and the
  *  same "non-2xx means throw with GitHub's own message" handling, so it isn't repeated per call. */
-async function githubApiRequest<T>(accessToken: string, path: string): Promise<T> {
+async function githubApiRequest<T>(accessToken: string, path: string, init?: { method?: "POST"; body?: unknown }): Promise<T> {
   const res = await fetch(`https://api.github.com${path}`, {
+    method: init?.method,
     headers: {
       authorization: `Bearer ${accessToken}`,
       accept: "application/vnd.github+json",
       "x-github-api-version": "2022-11-28",
+      ...(init?.body ? { "content-type": "application/json" } : {}),
     },
+    body: init?.body ? JSON.stringify(init.body) : undefined,
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => undefined)) as { message?: string } | undefined;
@@ -154,4 +157,33 @@ export async function fetchCommit(accessToken: string, owner: string, repo: stri
     authorLogin: commit.author?.login ?? null,
     committedAt: commit.commit.author.date,
   };
+}
+
+export type CommitStatusState = "pending" | "success" | "failure" | "error";
+
+/**
+ * Posts a commit status to GitHub — the same mechanism any real CI system uses to show up as a
+ * check on a commit/PR ("beacon/deploy — Deployed to production"), so a release triggered by a
+ * CI/CD pipeline (see `requireSessionOrCiKey` in ../auth.ts) is visible right where the engineer
+ * who merged the change actually looks, not just in Beacon's own dashboard. Best-effort by design
+ * at every call site — a status-post failure must never fail (or even slow down the visible result
+ * of) the deploy itself, the same "never load-bearing" posture `notifyRollback`'s webhook and
+ * `fetchCommit`'s enrichment already take.
+ */
+export async function postCommitStatus(
+  accessToken: string,
+  owner: string,
+  repo: string,
+  sha: string,
+  status: { state: CommitStatusState; description: string; targetUrl?: string },
+): Promise<void> {
+  await githubApiRequest(accessToken, `/repos/${owner}/${repo}/statuses/${sha}`, {
+    method: "POST",
+    body: {
+      state: status.state,
+      description: status.description.slice(0, 140), // GitHub's own hard limit on this field
+      context: "beacon/deploy",
+      ...(status.targetUrl ? { target_url: status.targetUrl } : {}),
+    },
+  });
 }

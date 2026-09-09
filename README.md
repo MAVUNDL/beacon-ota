@@ -17,7 +17,7 @@ built against.
 | [`packages/db`](./packages/db) | drizzle-orm Postgres schema (10 tables), migrations, seed script |
 | [`packages/providers`](./packages/providers) | Storage plugin interface — local-fs (dev) and S3-compatible (AWS S3 / Cloudflare R2 / MinIO) backends |
 | [`packages/server`](./packages/server) | Hono API — dashboard API (JWT) + device-facing API (API key), rollout gating, auto-rollback — **6 unit tests** |
-| [`packages/cli`](./packages/cli) | The `beacon` CLI — login, apps, channels, deploy, rollout, rollback, releases, keygen |
+| [`packages/cli`](./packages/cli) | The `beacon` CLI — login, apps, channels, api-keys, deploy, rollout, rollback, releases, keygen |
 | [`packages/sdk-react-native`](./packages/sdk-react-native) | The RN client SDK — JS layer verified, native iOS/Android modules specified (unbuilt, see its README) |
 | [`apps/dashboard`](./apps/dashboard) | Next.js 15 + Tailwind v4 + shadcn/ui dashboard |
 | [`examples/react-native-app`](./examples/react-native-app) | Minimal example app wired to the SDK |
@@ -423,6 +423,70 @@ server the first time. Re-ran the full 39-test suite against fresh Postgres, MyS
 Bundling DBs with the new `apps.github_owner`/`github_repo` columns in place — all passing on every
 dialect, same as always.
 
+**Phase 3 of the roadmap** ("...we need to have an integration to CI/CD to make this more
+enterprise") added push-to-deploy: a pipeline runs `beacon deploy` after code merges, using a new
+`scope: "ci"` API key instead of a human's login session — distinct from an engineer running
+`beacon deploy` themselves, which still works unchanged. The scoping decision was made deliberately
+narrow, not as an oversight: a CI key can create releases on `/channels/*` and nothing else — it
+can't list apps/channels by slug (`beacon deploy` gained `--channel-id <uuid>` specifically so a CI
+key can still deploy without that), and it can't approve, reject, promote, or adjust the rollout of
+any release via `/releases/*`. That last exclusion matters for a real reason: `POST
+/releases/:id/approve` refuses to let a release's own creator approve it
+(`createdByUserId === session.userId`), and a CI-created release has `createdByUserId: null` — no
+session ever made it — so a CI key allowed anywhere near that route could approve *any* pending
+release, itself included, silently defeating the whole point of `channels.requireApproval`. Every
+CI-created release is still visibly marked in the audit log
+(`metadata: { deployedVia: "ci", ciKeyName }`), so "what shipped this" stays answerable with no
+human session involved. `beacon apps api-keys create/list/revoke` (CLI) and Settings → API keys
+(dashboard) manage these keys; `resolveConfig()`'s layering was extended so `BEACON_API_TOKEN` (an
+env var, exactly what a pipeline secret becomes) is checked ahead of `~/.beacon/config.json`,
+specifically so a self-hosted runner sharing a filesystem with someone's interactive
+`beacon login` still deploys as the pipeline, never as whoever logged in last on that machine.
+`beacon deploy` also now defaults `--description` to the current commit's own subject line
+(`git log -1 --pretty=format:%s`) when not given one, so a CI-triggered release list reads like a
+real changelog with zero extra flags — one commit, one release, one line each.
+
+**Verified live end-to-end, no shortcuts**: created a real `scope: "ci"` key against the running
+dev server, then ran `beacon deploy --channel-id <uuid> --bundle ... --rollout 25` with
+**zero stored login state** — only `BEACON_API_TOKEN` set inline — and watched it succeed,
+capturing this session's own real commit SHA and defaulting its description to that commit's real
+subject line. A direct API call confirmed the created release's `createdByUserId` and the audit
+log's `actorUserId` are genuinely `null` (not a missing-data bug — there's no session to attribute
+it to), and the audit entry's `metadata` correctly recorded `{ deployedVia: "ci", ciKeyName:
+"GitHub Actions CI" }`. Two new integration tests lock this in: a CI key can deploy with no session
+at all, and — enforced in both directions — a device-scoped key cannot deploy and a CI-scoped key
+cannot hit the device-facing `/check-for-update` endpoint. [`examples/ci-cd`](./examples/ci-cd)
+has a real, runnable GitHub Actions workflow plus a written explanation of the security boundary
+above; nothing about the CLI or the token model is GitHub-specific (any CI platform that runs a
+Node CLI and sets an env var works the same way), though only the GitHub Actions path has actually
+been run in this project — that's an architectural claim about the other platforms, not a
+per-platform verification.
+
+This pass also caught a real, latent migration bug that had nothing to do with CI/CD directly —
+found only because verifying the new `apiKeys.scope` column meant re-running migrations against a
+genuinely fresh throwaway database, not just the already-migrated real dev one. System and Bundling
+default to the *same physical database* in dev (see `systemClient.ts`'s doc comment), and drizzle's
+migrator tracks "already applied" with a single shared table, comparing each migration's
+generated-at timestamp against the newest one it's ever seen — not a per-migration hash lookup.
+Because this phase's System migration (`apiKeys.scope`) was generated after every existing Bundling
+migration, running `beacon setup`/`pnpm db:migrate` on a **brand-new** shared-database install
+would silently create every System table and **zero** Bundling tables, with no error at all — the
+migrator saw System's newer timestamp as its watermark and treated every older Bundling migration
+as already handled. This never surfaced on this project's own real dev database purely because of
+lucky ordering (Bundling had already been migrated in an earlier pass, before this phase's System
+migration ever existed), but it would have broken every genuinely fresh install from this point
+on. Fixed by giving System and Bundling their own independent migration-tracking tables
+(`__drizzle_migrations_system`/`_bundling`, plus separate `drizzle_system`/`drizzle_bundling`
+schemas on Postgres) — matching what `migrate.ts`'s own doc comment already claimed was true —
+verified by reproducing the exact failure on a fresh throwaway MySQL database (System tables only,
+Bundling silently empty), fixing it, then confirming a fresh SQLite *and* a fresh MySQL database
+both get all 13 tables in one `db:migrate` run, and re-running the full 41-test suite against
+fresh Postgres, MySQL, and SQLite databases besides. The real dev database itself needed a small
+one-time backfill (recording its already-applied migrations' real hashes under the new table
+names) to keep working without replaying `ALTER TABLE` statements that would now hit
+already-existing columns — confirmed by re-running `pnpm db:migrate` against it afterward with
+zero errors.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via
@@ -437,8 +501,6 @@ dialect, same as always.
   Postgres). `auth.ts`, `apps.ts`, `orgs.ts`, and `qaSessions.ts`'s routes still have no equivalent
   coverage — only manual testing (and, for auth/apps, the dashboard's real login/app-creation flow
   exercised live) — a good next step is extending the same pattern to those.
-- The `beacon` CLI has no API-key management commands (`apps create`/`deploy`/`rollout`/etc. all
-  exist; creating a device-facing API key currently requires the dashboard).
 - No hosted/managed offering — this is self-hosted only, by design.
 
 ## License

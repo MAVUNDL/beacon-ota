@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { relations } from "drizzle-orm";
 import { pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
-import type { CredentialKindValue, UserRoleValue } from "../../enums.js";
+import type { ApiKeyScopeValue, CredentialKindValue, UserRoleValue } from "../../enums.js";
 
 /**
  * The **System DB** — Beacon's own control plane: who can log in, what orgs exist, API keys, and
@@ -66,6 +66,10 @@ export const apiKeys = pgTable("api_keys", {
   name: text("name").notNull(),
   keyPrefix: text("key_prefix").notNull(),
   keyHash: text("key_hash").notNull(),
+  // "device" (the RN SDK's check-for-update/report-status) or "ci" (a pipeline's non-interactive
+  // `beacon deploy`) — see enums.ts's doc comment. Defaults to "device" so every key created
+  // before this column existed keeps its original, already-correct meaning.
+  scope: text("scope").notNull().default("device").$type<ApiKeyScopeValue>(),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .notNull()
     .$defaultFn(() => new Date()),

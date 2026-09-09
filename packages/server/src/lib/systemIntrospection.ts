@@ -36,7 +36,11 @@ export async function introspectSchema(): Promise<SchemaTable[]> {
 
   if (driver === "sqlite") {
     const tableRows = sqliteAll<{ name: string }>(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != '__drizzle_migrations' ORDER BY name`,
+      // `__drizzle_migrations_bundling` (see packages/db/src/migrate.ts) — matched with LIKE
+      // rather than an exact name so a pre-existing install's old, unqualified
+      // `__drizzle_migrations` table (before kind-specific tracking tables existed) is still
+      // hidden from the schema browser too.
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__drizzle_migrations%' ORDER BY name`,
     );
     const tables: SchemaTable[] = [];
     for (const { name } of tableRows) {
@@ -57,7 +61,7 @@ export async function introspectSchema(): Promise<SchemaTable[]> {
     sql.raw(`
       SELECT table_name, column_name, data_type, is_nullable
       FROM information_schema.columns
-      WHERE ${schemaFilter} AND table_name != '__drizzle_migrations'
+      WHERE ${schemaFilter} AND table_name NOT LIKE '__drizzle_migrations%'
       ORDER BY table_name, ordinal_position
     `),
   )) as unknown as { table_name: string; column_name: string; data_type: string; is_nullable: string }[];
@@ -76,10 +80,14 @@ export async function introspectSchema(): Promise<SchemaTable[]> {
 
 export async function listAppliedMigrations(): Promise<AppliedMigration[]> {
   const driver = getBundlingDriver();
-  // Drizzle's own migrator creates this table itself (see each `drizzle-orm/<driver>/migrator`) —
-  // only Postgres puts it in a separate `drizzle` schema; MySQL/SQLite leave it in the same
-  // database as everything else.
-  const table = driver === "postgres" ? `"drizzle"."__drizzle_migrations"` : "`__drizzle_migrations`";
+  // Drizzle's own migrator creates this table itself (see each `drizzle-orm/<driver>/migrator`,
+  // and packages/db/src/migrate.ts's `migrationsTable()`/`migrationsSchema` args) — named
+  // `__drizzle_migrations_bundling` specifically (not the bare `__drizzle_migrations`) so that a
+  // System DB sharing this same physical database, as the default zero-config dev setup does, gets
+  // its own independent tracking table rather than the two kinds silently sharing — and stomping
+  // on — one watermark. Only Postgres puts it in a separate `drizzle_bundling` schema; MySQL/SQLite
+  // have no such concept and leave it in the same database as everything else.
+  const table = driver === "postgres" ? `"drizzle_bundling"."__drizzle_migrations_bundling"` : "`__drizzle_migrations_bundling`";
   try {
     const rows =
       driver === "sqlite"

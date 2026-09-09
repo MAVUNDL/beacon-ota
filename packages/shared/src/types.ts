@@ -76,11 +76,17 @@ export const UserSchema = z.object({
 });
 export type User = z.infer<typeof UserSchema>;
 
+export const ApiKeyScopeEnum = z.enum(["device", "ci"]);
+export type ApiKeyScope = z.infer<typeof ApiKeyScopeEnum>;
+
 export const ApiKeySchema = z.object({
   id: z.string().uuid(),
   orgId: z.string().uuid(),
   name: z.string().min(1),
   keyPrefix: z.string(),
+  // "device" (the RN SDK's check-for-update/report-status) or "ci" (a pipeline's non-interactive
+  // `beacon deploy`) — see packages/db/src/enums.ts's doc comment.
+  scope: ApiKeyScopeEnum,
   createdAt: z.coerce.date(),
   lastUsedAt: z.coerce.date().nullable(),
   revokedAt: z.coerce.date().nullable(),

@@ -77,6 +77,12 @@ declare module "hono" {
   interface ContextVariableMap {
     session: SessionClaims;
     orgId: string;
+    // Set only when a request was authenticated via a CI-scoped API key rather than a dashboard
+    // session — see `requireSessionOrCiKey` below. Absent (not `undefined`-typed here, genuinely
+    // never `.set()`) on every session-authenticated request, which is exactly what lets a route
+    // handler tell "was there a human behind this" apart from "this came from a pipeline" by
+    // checking whether `c.get("session")` is actually populated at runtime.
+    ciKeyName: string;
   }
 }
 
@@ -115,7 +121,9 @@ export function hashApiKey(fullKey: string): string {
   return createHash("sha256").update(fullKey).digest("hex");
 }
 
-/** Device API guard: requires `X-Beacon-Key`, resolves it to the owning org. */
+/** Device API guard: requires `X-Beacon-Key`, resolves it to the owning org. Requires `scope:
+ *  "device"` explicitly — a CI-scoped deploy key must never double as a device credential, the
+ *  same reason a device key must never work for a deploy (see `requireSessionOrCiKey` below). */
 export async function requireApiKey(c: Context, next: Next) {
   const key = c.req.header("x-beacon-key");
   if (!key) return c.json({ error: "Missing X-Beacon-Key header" }, 401);
@@ -124,10 +132,50 @@ export async function requireApiKey(c: Context, next: Next) {
   const row = await systemDb.query.apiKeys.findFirst({
     where: (t, { eq: eqFn, isNull, and }) => and(eqFn(t.keyHash, hash), isNull(t.revokedAt)),
   });
-  if (!row) return c.json({ error: "Invalid or revoked API key" }, 401);
+  if (!row || row.scope !== "device") return c.json({ error: "Invalid or revoked API key" }, 401);
 
   await systemDb.update(apiKeysTable).set({ lastUsedAt: new Date() }).where(eq(apiKeysTable.id, row.id));
 
   c.set("orgId", row.orgId);
+  await next();
+}
+
+// ---------------------------------------------------------------------------
+// CI/CD deploy keys — a pipeline running `beacon deploy` non-interactively (no human ever logs in;
+// see packages/cli/src/commands/deploy.ts's `--token`/`BEACON_API_TOKEN` support) needs to
+// authenticate the exact same `Authorization: Bearer <token>` way a dashboard session does, just
+// with a different kind of token. This tries a real session first — a session JWT and a raw API
+// key are never confusable (`jwtVerify` throws immediately on anything that isn't a well-formed,
+// correctly-signed JWT) — and falls back to a `scope: "ci"` API key lookup only if that fails.
+// Deliberately narrow where it's used (see index.ts): only the release-creation path, not the
+// broader `/apps/*`/`/orgs/*` surface a real dashboard session can reach.
+// ---------------------------------------------------------------------------
+
+export async function requireSessionOrCiKey(c: Context, next: Next) {
+  const header = c.req.header("authorization");
+  const token = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
+  if (!token) return c.json({ error: "Missing bearer token" }, 401);
+
+  try {
+    const claims = await verifySession(token);
+    c.set("session", claims);
+    c.set("orgId", claims.orgId);
+    await next();
+    return;
+  } catch {
+    // Not a valid session — fall through and try it as a CI deploy key instead.
+  }
+
+  const hash = hashApiKey(token);
+  const row = await systemDb.query.apiKeys.findFirst({
+    where: (t, { eq: eqFn, isNull, and }) => and(eqFn(t.keyHash, hash), isNull(t.revokedAt)),
+  });
+  if (!row || row.scope !== "ci") {
+    return c.json({ error: "Invalid or expired session, and not a valid CI/CD deploy key" }, 401);
+  }
+
+  await systemDb.update(apiKeysTable).set({ lastUsedAt: new Date() }).where(eq(apiKeysTable.id, row.id));
+  c.set("orgId", row.orgId);
+  c.set("ciKeyName", row.name);
   await next();
 }

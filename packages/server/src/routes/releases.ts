@@ -3,7 +3,9 @@ import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import { and, bundlingDb, releases, deploymentEvents, eq, insertReturning, sql, systemDb, updateReturning } from "@beacon/db";
 import { createBundleDiff, isValidRange, sha256Hex, signBundle } from "@beacon/core";
-import { decryptPrivateKey } from "../lib/masterKey.js";
+import type { SessionClaims } from "../auth.js";
+import { env } from "../env.js";
+import { decryptPrivateKey, decryptSecret } from "../lib/masterKey.js";
 import { storage } from "../lib/storage.js";
 import { autoHealRollback, copyReleaseIntoChannel } from "../lib/releaseRecovery.js";
 import { addToAllowlist, getAllowlistedDeviceIds, removeFromAllowlist } from "../lib/rolloutRules.js";
@@ -13,6 +15,7 @@ import { computeSourceDiff } from "../lib/sourceDiff.js";
 import { CLEARED_RAMP_FIELDS } from "../lib/rolloutRampScheduler.js";
 import { hasBlockingFindings, scanForSecrets } from "../lib/secretScan.js";
 import { listAuditLog, recordAuditEvent } from "../lib/auditLog.js";
+import { postCommitStatus } from "../lib/github.js";
 
 // Auth: requireSession is applied in index.ts against this router's concrete mount patterns
 // ("/channels/*", "/releases/*") directly on the top-level app — see index.ts's comment for why
@@ -150,6 +153,14 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
   const owned = await loadOwnedChannel(c.req.param("channelId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
 
+  // Genuinely absent (not just falsy) when this request was authenticated by a CI-scoped deploy
+  // key rather than a dashboard session — see auth.ts's `requireSessionOrCiKey`. Every attribution
+  // below (`createdByUserId`, the audit log's `actorUserId`) falls back to `null`, the same
+  // "system-initiated, not a missing value" convention already used for a crash-triggered
+  // auto-rollback — a CI pipeline is exactly as much "not a human at a keyboard" as that is.
+  const session = c.get("session") as SessionClaims | undefined;
+  const ciKeyName = c.get("ciKeyName") as string | undefined;
+
   const body = await c.req.parseBody();
   const bundleFile = body["bundle"];
   if (!(bundleFile instanceof File)) {
@@ -275,22 +286,65 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
     commitSha: commitSha ?? null,
     sourcePatch: sourcePatch ?? null,
     secretScanFindings: secretFindings.length > 0 ? secretFindings : null,
-    createdByUserId: c.get("session").userId,
+    createdByUserId: session?.userId ?? null,
     promotedAt: initialStatus === "active" && rolloutPercentage > 0 ? new Date() : null,
   });
 
   await recordAuditEvent({
     orgId: c.get("orgId"),
     appId: owned.app.id,
-    actorUserId: c.get("session").userId,
+    actorUserId: session?.userId ?? null,
     action: "release.create",
     targetType: "release",
     targetId: release.id,
-    metadata: { label: release.label, channelName: owned.channel.name, status: release.status },
+    metadata: {
+      label: release.label,
+      channelName: owned.channel.name,
+      status: release.status,
+      ...(ciKeyName ? { deployedVia: "ci", ciKeyName } : {}),
+    },
   });
+
+  // Best-effort — mirrors this repo's own "never load-bearing" posture for webhook/enrichment
+  // side effects (notifyRollback, fetchCommit). Posts a real commit status to GitHub so a
+  // CI/CD-triggered deploy shows up right where the engineer who merged the change actually looks
+  // — the commit/PR — not just in Beacon's own dashboard. Needs all three: a captured commit, the
+  // app linked to a repo, and the org's GitHub connection still valid.
+  if (commitSha && owned.app.githubOwner && owned.app.githubRepo) {
+    postDeployStatusToGitHub(c.get("orgId"), owned.app.githubOwner, owned.app.githubRepo, commitSha, {
+      id: release.id,
+      label: release.label,
+      appId: owned.app.id,
+      channelId: owned.channel.id,
+      channelName: owned.channel.name,
+    }).catch(() => {});
+  }
 
   return c.json({ release }, 201);
 });
+
+/** See the doc comment at its call site above — always best-effort, never awaited for its result
+ *  to matter to the deploy response. A separate function (not inlined) so the `.catch(() => {})`
+ *  at the call site can't accidentally swallow an error from code that was never actually part of
+ *  the GitHub call. */
+async function postDeployStatusToGitHub(
+  orgId: string,
+  owner: string,
+  repo: string,
+  commitSha: string,
+  release: { id: string; label: number; appId: string; channelId: string; channelName: string },
+): Promise<void> {
+  const cred = await systemDb.query.credentials.findFirst({
+    where: (t, { and: andFn, eq: eqFn }) => andFn(eqFn(t.orgId, orgId), eqFn(t.kind, "github")),
+  });
+  if (!cred) return;
+  const token = decryptSecret(cred.encryptedPayload);
+  await postCommitStatus(token, owner, repo, commitSha, {
+    state: "success",
+    description: `Beacon: deployed release #${release.label} to ${release.channelName}`,
+    targetUrl: `${env.BEACON_DASHBOARD_URL.replace(/\/$/, "")}/apps/${release.appId}/channels/${release.channelId}/releases/${release.id}`,
+  });
+}
 
 releaseRoutes.get("/releases/:releaseId", async (c) => {
   const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));

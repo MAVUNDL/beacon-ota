@@ -27,6 +27,26 @@ function migrationsFolder(kind: MigrationKind, driver: DbDriver): string {
   return fileURLToPath(new URL(`../migrations/${kind}/${driver}`, import.meta.url));
 }
 
+/**
+ * Drizzle's migrator tracks "already applied" by comparing each migration file's generated-at
+ * timestamp against the single newest timestamp recorded in one shared table (see each dialect's
+ * own `dialect.js`'s `migrate()`: `order by created_at desc limit 1`, then `folderMillis >
+ * lastDbMigration.created_at`) — there's no per-migration hash lookup, just "newer than the
+ * newest thing I've ever seen." System and Bundling default to the *same physical database* in
+ * dev (see systemClient.ts's doc comment), so without a kind-specific table name here, whichever
+ * kind's migrations were generated most recently sets a watermark that can silently skip the
+ * OTHER kind's not-yet-applied migrations forever, on a database that never actually got them —
+ * found live: a fresh throwaway MySQL database correctly got every System table after `migrate
+ * system` ran first, then `migrate bundling` silently created *nothing*, because System's newest
+ * migration (this phase's `apiKeys.scope` column) has a later timestamp than every Bundling
+ * migration on file. Giving each kind its own tracking table makes them genuinely independent
+ * regardless of which physical database they happen to share, matching what this module's own
+ * top-of-file doc comment already claimed was true.
+ */
+function migrationsTable(kind: MigrationKind): string {
+  return `__drizzle_migrations_${kind}`;
+}
+
 export async function runMigrations(kind: MigrationKind, config: BootstrapDbConfig): Promise<void> {
   const driver: DbDriver = config.driver;
 
@@ -38,7 +58,11 @@ export async function runMigrations(kind: MigrationKind, config: BootstrapDbConf
     const connectionString = config.connectionString ?? "postgres://beacon:beacon@localhost:5432/beacon";
     const sql = postgres(connectionString, { max: 1 });
     try {
-      await migrate(drizzle(sql), { migrationsFolder: migrationsFolder(kind, driver) });
+      await migrate(drizzle(sql), {
+        migrationsFolder: migrationsFolder(kind, driver),
+        migrationsTable: migrationsTable(kind),
+        migrationsSchema: `drizzle_${kind}`,
+      });
     } finally {
       await sql.end();
     }
@@ -50,7 +74,10 @@ export async function runMigrations(kind: MigrationKind, config: BootstrapDbConf
     const uri = config.connectionString ?? "mysql://beacon:beacon@localhost:3306/beacon";
     const connection = await mysql.createConnection(uri);
     try {
-      await migrate(drizzle(connection), { migrationsFolder: migrationsFolder(kind, driver) });
+      await migrate(drizzle(connection), {
+        migrationsFolder: migrationsFolder(kind, driver),
+        migrationsTable: migrationsTable(kind),
+      });
     } finally {
       await connection.end();
     }
@@ -63,7 +90,10 @@ export async function runMigrations(kind: MigrationKind, config: BootstrapDbConf
     if (filePath !== ":memory:") mkdirSync(dirname(filePath), { recursive: true });
     const sqlite = new BetterSqlite3(filePath);
     try {
-      migrate(drizzle(sqlite), { migrationsFolder: migrationsFolder(kind, driver) });
+      migrate(drizzle(sqlite), {
+        migrationsFolder: migrationsFolder(kind, driver),
+        migrationsTable: migrationsTable(kind),
+      });
     } finally {
       sqlite.close();
     }
