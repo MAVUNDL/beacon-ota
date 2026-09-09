@@ -99,6 +99,9 @@ export const releases = mysqlTable(
     description: text("description"),
     // Soft references to system DB `users.id` — see file doc comment.
     createdByUserId: varchar("created_by_user_id", { length: 36 }),
+    // See schema/bundling/postgres.ts's doc comment — the name of the `scope: "ci"` API key that
+    // created this release, if any.
+    ciKeyName: text("ci_key_name"),
     approvedByUserId: varchar("approved_by_user_id", { length: 36 }),
     approvedAt: datetime("approved_at", { mode: "date", fsp: 3 }),
     promotedFromReleaseId: varchar("promoted_from_release_id", { length: 36 }),

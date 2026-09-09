@@ -47,22 +47,36 @@ async function loadOwnedRelease(releaseId: string, orgId: string) {
  *  doc comment), so this can't be a single relational `with: { createdBy: {...} }` query the way it
  *  could before the system/bundling split; only `name` is ever selected, never the rest of the
  *  users row (the same class of care as the earlier `GET /apps` private-key leak). Batched — one
- *  query for however many releases are being returned, not one per release. */
+ *  query for however many releases are being returned, not one per release.
+ *
+ *  Also attaches `authorIsSelf`, computed here against the real `createdByUserId` before it gets
+ *  stripped from the response below — the dashboard needs "is this my own release" (to disable the
+ *  Approve/Reject buttons and explain why) but must never be handed `createdByUserId` itself to
+ *  compare client-side, since that's exactly the private-key-leak class of care mentioned above.
+ *  `currentUserId` is `null` for a request authenticated by a CI deploy key rather than a dashboard
+ *  session (see auth.ts's `requireSessionOrCiKey`) — no human is behind it, so nothing can be "its
+ *  own release". */
 async function attachAuthorNames<T extends { createdByUserId: string | null }>(
   rows: T[],
-): Promise<(Omit<T, "createdByUserId"> & { authorName: string | null })[]> {
+  currentUserId: string | null,
+): Promise<(Omit<T, "createdByUserId"> & { authorName: string | null; authorIsSelf: boolean })[]> {
   const userIds = [...new Set(rows.map((r) => r.createdByUserId).filter((id): id is string => id !== null))];
   const authors = userIds.length
     ? await systemDb.query.users.findMany({ where: (t, { inArray }) => inArray(t.id, userIds), columns: { id: true, name: true } })
     : [];
   const nameById = new Map(authors.map((a) => [a.id, a.name]));
-  return rows.map(({ createdByUserId, ...rest }) => ({ ...rest, authorName: createdByUserId ? (nameById.get(createdByUserId) ?? null) : null }));
+  return rows.map(({ createdByUserId, ...rest }) => ({
+    ...rest,
+    authorName: createdByUserId ? (nameById.get(createdByUserId) ?? null) : null,
+    authorIsSelf: createdByUserId != null && createdByUserId === currentUserId,
+  }));
 }
 
 async function attachAuthorName<T extends { createdByUserId: string | null }>(
   row: T,
-): Promise<Omit<T, "createdByUserId"> & { authorName: string | null }> {
-  const [withName] = await attachAuthorNames([row]);
+  currentUserId: string | null,
+): Promise<Omit<T, "createdByUserId"> & { authorName: string | null; authorIsSelf: boolean }> {
+  const [withName] = await attachAuthorNames([row], currentUserId);
   return withName;
 }
 
@@ -75,7 +89,10 @@ releaseRoutes.get("/channels/:channelId/releases", async (c) => {
     orderBy: (t, { desc: descFn }) => descFn(t.label),
     limit: Math.min(Number(c.req.query("limit") ?? 50), 200),
   });
-  return c.json({ releases: await attachAuthorNames(rows) });
+  // This route is dual-auth (see index.ts's `/channels/*` comment) — a CI deploy key request has
+  // no `session` set at all, not just an empty one.
+  const currentUserId = (c.get("session") as SessionClaims | undefined)?.userId ?? null;
+  return c.json({ releases: await attachAuthorNames(rows, currentUserId) });
 });
 
 /** Every release across every channel of an app, newest first — for the dashboard's "compare to
@@ -96,7 +113,7 @@ releaseRoutes.get("/apps/:appId/releases", async (c) => {
     orderBy: (t, { desc: descFn }) => descFn(t.createdAt),
     limit: Math.min(Number(c.req.query("limit") ?? 100), 500),
   });
-  const withAuthors = await attachAuthorNames(rows);
+  const withAuthors = await attachAuthorNames(rows, c.get("session").userId);
   return c.json({
     releases: withAuthors.map((r) => ({ ...r, channelName: channelById.get(r.channelId) ?? null })),
   });
@@ -287,6 +304,7 @@ releaseRoutes.post("/channels/:channelId/releases", async (c) => {
     sourcePatch: sourcePatch ?? null,
     secretScanFindings: secretFindings.length > 0 ? secretFindings : null,
     createdByUserId: session?.userId ?? null,
+    ciKeyName: ciKeyName ?? null,
     promotedAt: initialStatus === "active" && rolloutPercentage > 0 ? new Date() : null,
   });
 
@@ -350,7 +368,7 @@ releaseRoutes.get("/releases/:releaseId", async (c) => {
   const owned = await loadOwnedRelease(c.req.param("releaseId"), c.get("orgId"));
   if (!owned) return c.json({ error: "Not found" }, 404);
 
-  return c.json({ release: await attachAuthorName(owned.release) });
+  return c.json({ release: await attachAuthorName(owned.release, c.get("session").userId) });
 });
 
 const UpdateReleaseSchema = z.object({

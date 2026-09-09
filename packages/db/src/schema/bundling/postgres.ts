@@ -114,6 +114,14 @@ export const releases = pgTable(
     description: text("description"),
     // Soft references to system DB `users.id` — see file doc comment.
     createdByUserId: text("created_by_user_id"),
+    // The name of the `scope: "ci"` API key that created this release, if any — null for every
+    // release created by a real dashboard/CLI session. `createdByUserId` alone can't distinguish
+    // "a CI pipeline shipped this" from "the server itself did" (e.g. a crash-triggered
+    // auto-rollback), since both leave it null — this is what the dashboard's release list/detail
+    // actually renders instead of a bare "—". Also recorded (redundantly, deliberately) in the
+    // audit log's `release.create` event metadata as a permanent historical snapshot independent
+    // of whatever this column says later.
+    ciKeyName: text("ci_key_name"),
     approvedByUserId: text("approved_by_user_id"),
     approvedAt: timestamp("approved_at", { withTimezone: true, mode: "date" }),
     promotedFromReleaseId: text("promoted_from_release_id"),

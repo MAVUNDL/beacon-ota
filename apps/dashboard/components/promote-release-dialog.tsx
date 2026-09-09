@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import type { Channel, Release } from "@beacon/shared";
+import type { Channel } from "@beacon/shared";
 import { ArrowRightLeft, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -34,7 +34,9 @@ export function PromoteReleaseDialog({
   currentChannelId,
   channels,
 }: {
-  release: Release;
+  // Only `id`/`label` are actually used here — a plain structural shape rather than `Release`
+  // (or `ReleaseWithAuthor`) so this doesn't care which of those the caller happens to have.
+  release: { id: string; label: number };
   appId: string;
   currentChannelId: string;
   channels: Channel[];

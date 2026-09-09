@@ -15,6 +15,13 @@
       "when": 1788964641333,
       "tag": "0001_great_bedlam",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1788971533725,
+      "tag": "0002_nosy_wither",
+      "breakpoints": true
     }
   ]
 }

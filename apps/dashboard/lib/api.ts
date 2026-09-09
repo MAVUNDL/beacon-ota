@@ -1,5 +1,6 @@
 import type {
   ApiKey,
+  ApiKeyScope,
   App,
   Channel,
   DeploymentEventType,
@@ -146,9 +147,11 @@ export type AppMember = {
   email: string;
 };
 
-/** `Release` plus the `authorName` the server joins in on read (see
- *  `packages/server/src/routes/releases.ts`'s `withAuthorName`). */
-export type ReleaseWithAuthor = Release & { authorName: string | null };
+/** `Release` minus `createdByUserId`, plus the `authorName`/`authorIsSelf` the server joins in on
+ *  read in its place (see `packages/server/src/routes/releases.ts`'s `attachAuthorName(s)`) —
+ *  `createdByUserId` itself is never sent to the client, so it's typed out here rather than left
+ *  as a field that's always `undefined` at runtime. */
+export type ReleaseWithAuthor = Omit<Release, "createdByUserId"> & { authorName: string | null; authorIsSelf: boolean };
 
 export const api = {
   // `/health` is mounted directly on the server's top-level app, not under `/api/v1` like every
@@ -315,7 +318,7 @@ export const api = {
 
     apiKeys: {
       list: (appId: string) => request<{ apiKeys: ApiKey[] }>(`/apps/${appId}/api-keys`),
-      create: (appId: string, body: { name: string }) =>
+      create: (appId: string, body: { name: string; scope?: ApiKeyScope }) =>
         request<{ apiKey: ApiKey; key: string }>(`/apps/${appId}/api-keys`, {
           method: "POST",
           json: body,

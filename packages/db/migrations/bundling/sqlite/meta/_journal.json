@@ -15,6 +15,13 @@
       "when": 1788964651198,
       "tag": "0001_mushy_malcolm_colcord",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1788971535039,
+      "tag": "0002_curly_quentin_quire",
+      "breakpoints": true
     }
   ]
 }

@@ -106,9 +106,17 @@ export function ReleaseTable({
       {
         accessorKey: "authorName",
         header: "Author",
-        cell: ({ row }) => (
-          <span className="text-muted-foreground text-sm">{row.original.authorName ?? "—"}</span>
-        ),
+        cell: ({ row }) =>
+          row.original.ciKeyName ? (
+            // A CI-created release also has authorName: null (no dashboard/CLI session behind
+            // it) — this is what distinguishes "a pipeline shipped this" from that same null
+            // shape on, say, a crash-triggered auto-rollback.
+            <Badge variant="outline" title={`Deployed by the "${row.original.ciKeyName}" CI key`}>
+              CI · {row.original.ciKeyName}
+            </Badge>
+          ) : (
+            <span className="text-muted-foreground text-sm">{row.original.authorName ?? "—"}</span>
+          ),
       },
       {
         accessorKey: "createdAt",

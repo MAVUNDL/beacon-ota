@@ -145,6 +145,11 @@ export const ReleaseSchema = z.object({
   status: ReleaseStatusEnum,
   description: z.string().nullable(),
   createdByUserId: z.string().uuid().nullable(),
+  // Name of the `scope: "ci"` API key that created this release, or null for a real
+  // dashboard/CLI session (or a system action, e.g. crash-triggered auto-rollback) — the field
+  // the dashboard actually renders instead of a bare "—", since `createdByUserId` alone can't
+  // tell those two null cases apart. See packages/db/src/schema/bundling/postgres.ts's comment.
+  ciKeyName: z.string().nullable(),
   // Set once, by POST /releases/:id/approve, moving a release out of "pending_approval" — both
   // null for every release that was never gated, or one still awaiting approval.
   approvedByUserId: z.string().uuid().nullable(),

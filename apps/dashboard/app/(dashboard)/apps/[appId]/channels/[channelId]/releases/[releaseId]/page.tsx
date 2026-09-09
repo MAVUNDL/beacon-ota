@@ -18,7 +18,6 @@ import {
 import { toast } from "sonner";
 
 import { api, ApiError } from "@/lib/api";
-import { useAuth } from "@/lib/auth-context";
 import { useApiQuery } from "@/lib/use-api-query";
 import { useBreadcrumbs } from "@/lib/breadcrumb-context";
 import { diffSavingsPercent, formatBytes, formatDateTime } from "@/lib/utils";
@@ -47,7 +46,6 @@ const CRASH_RATE_WARNING_THRESHOLD = 0.05;
 
 export default function ReleaseDetailPage() {
   const { appId, channelId, releaseId } = useParams<{ appId: string; channelId: string; releaseId: string }>();
-  const { user } = useAuth();
   const [rollbackOpen, setRollbackOpen] = React.useState(false);
   const [isRollingBack, setIsRollingBack] = React.useState(false);
   const [isMutatingStatus, setIsMutatingStatus] = React.useState(false);
@@ -182,7 +180,7 @@ export default function ReleaseDetailPage() {
   const isTerminal = release.status === "rolled_back" || release.status === "disabled";
   const isPending = release.status === "pending_approval";
   const isScheduled = release.status === "scheduled";
-  const isOwnRelease = user != null && release.createdByUserId === user.id;
+  const isOwnRelease = release.authorIsSelf;
 
   return (
     <div className="grid gap-6">
@@ -195,7 +193,16 @@ export default function ReleaseDetailPage() {
           </div>
           <p className="text-muted-foreground mt-1 text-sm">
             Targets {release.targetAppVersion} · Shipped {formatDateTime(release.createdAt)}
-            {release.authorName && <> by {release.authorName}</>}
+            {release.ciKeyName ? (
+              // Same null-authorName shape as a system action (e.g. crash-triggered auto-rollback)
+              // — ciKeyName is what actually distinguishes "a CI pipeline shipped this."
+              <>
+                {" "}
+                by <Badge variant="outline">CI · {release.ciKeyName}</Badge>
+              </>
+            ) : (
+              release.authorName && <> by {release.authorName}</>
+            )}
             {release.promotedFromReleaseId && <> · promoted from another channel</>}
             {isScheduled && release.scheduledActivationAt && (
               <> · ⏱ activates automatically at {formatDateTime(release.scheduledActivationAt)}</>

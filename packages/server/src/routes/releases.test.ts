@@ -1012,6 +1012,14 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     expect(created.body.release.status).toBe("pending_approval");
     expect(created.body.release.promotedAt).toBeNull(); // never went live, so never "promoted"
 
+    // The dashboard's Approve/Reject buttons disable themselves off `authorIsSelf`, never
+    // `createdByUserId` — the server strips that field out of every GET response entirely (see
+    // releases.ts's attachAuthorName) so there's nothing for a self-approval UI guard to compare
+    // client-side. Confirm the field it actually reads is both present and correct for the creator.
+    const asCreator = await jsonRequest(`/api/v1/releases/${created.body.release.id}`, { token: ctx.token });
+    expect(asCreator.body.release.authorIsSelf).toBe(true);
+    expect(asCreator.body.release.createdByUserId).toBeUndefined();
+
     // Blocked bypass: the release's own creator can't sidestep approval via the generic PATCH.
     const bypassAttempt = await jsonRequest(`/api/v1/releases/${created.body.release.id}`, {
       method: "PATCH",
@@ -1027,8 +1035,12 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     });
     expect(selfApprove.status).toBe(403);
 
-    // A different teammate in the same org CAN approve it.
+    // A different teammate in the same org CAN approve it — and sees `authorIsSelf: false` on
+    // the same release the creator saw `true` on above.
     const teammateToken = await secondTeammateToken(ctx, "approver");
+    const asTeammate = await jsonRequest(`/api/v1/releases/${created.body.release.id}`, { token: teammateToken });
+    expect(asTeammate.body.release.authorIsSelf).toBe(false);
+
     const approved = await jsonRequest(`/api/v1/releases/${created.body.release.id}/approve`, {
       method: "POST",
       token: teammateToken,
@@ -1326,6 +1338,7 @@ describe("releases + self-healing rollback (real DB, real routes)", () => {
     const body: any = await res.json();
     expect(res.status).toBe(201);
     expect(body.release.createdByUserId).toBeNull(); // no human behind this deploy
+    expect(body.release.ciKeyName).toBe("github-actions"); // what the dashboard renders instead of "—"
 
     const log = await jsonRequest(`/api/v1/apps/${ctx.appId}/audit-log?limit=500`, { token: ctx.token });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

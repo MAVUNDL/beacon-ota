@@ -98,6 +98,9 @@ export const releases = sqliteTable(
     description: text("description"),
     // Soft references to system DB `users.id` — see file doc comment.
     createdByUserId: text("created_by_user_id"),
+    // See schema/bundling/postgres.ts's doc comment — the name of the `scope: "ci"` API key that
+    // created this release, if any.
+    ciKeyName: text("ci_key_name"),
     approvedByUserId: text("approved_by_user_id"),
     approvedAt: integer("approved_at", { mode: "timestamp_ms" }),
     promotedFromReleaseId: text("promoted_from_release_id"),

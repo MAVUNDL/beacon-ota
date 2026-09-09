@@ -1,0 +1,1 @@
+ALTER TABLE "releases" ADD COLUMN "ci_key_name" text;

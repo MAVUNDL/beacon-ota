@@ -26,10 +26,17 @@ import {
 } from "@/components/ui/dialog";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-const NewKeySchema = z.object({ name: z.string().min(1, "Name is required") });
+const NewKeySchema = z.object({
+  name: z.string().min(1, "Name is required"),
+  // "device" (the RN SDK's check-in calls) or "ci" (a pipeline's non-interactive `beacon deploy`,
+  // deliberately unable to list apps/channels or approve/reject/promote/ramp any release — see
+  // examples/ci-cd/README.md) — mirrors packages/shared's ApiKeyScopeEnum.
+  scope: z.enum(["device", "ci"]),
+});
 
 /**
  * The server mounts key creation/listing under `/apps/:appId/api-keys` but the handler itself
@@ -49,14 +56,14 @@ export default function ApiKeysSettingsPage() {
 
   const [createOpen, setCreateOpen] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
-  const [revealedKey, setRevealedKey] = React.useState<{ name: string; key: string } | null>(null);
+  const [revealedKey, setRevealedKey] = React.useState<{ name: string; key: string; scope: "device" | "ci" } | null>(null);
   const [revokeTarget, setRevokeTarget] = React.useState<{ id: string; name: string } | null>(null);
   const [isRevoking, setIsRevoking] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
 
   const form = useForm<z.infer<typeof NewKeySchema>>({
     resolver: zodResolver(NewKeySchema),
-    defaultValues: { name: "" },
+    defaultValues: { name: "", scope: "device" },
   });
 
   async function onSubmit(values: z.infer<typeof NewKeySchema>) {
@@ -67,8 +74,8 @@ export default function ApiKeysSettingsPage() {
     setIsSubmitting(true);
     try {
       const { key } = await api.apps.apiKeys.create(anchorAppId, values);
-      setRevealedKey({ name: values.name, key });
-      form.reset();
+      setRevealedKey({ name: values.name, key, scope: values.scope });
+      form.reset({ name: "", scope: "device" });
       setCreateOpen(false);
       refetch();
     } catch (err) {
@@ -112,7 +119,8 @@ export default function ApiKeysSettingsPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">API keys</h1>
           <p className="text-muted-foreground text-sm">
-            Device-facing credentials used by the RN SDK to check for updates and report status.
+            Device keys for the RN SDK&apos;s check-in calls, and CI/CD keys for pipeline deploys —
+            see <code className="font-mono">examples/ci-cd</code> for what a CI key can and can&apos;t do.
           </p>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
@@ -143,6 +151,32 @@ export default function ApiKeysSettingsPage() {
                     </FormItem>
                   )}
                 />
+                <FormField
+                  control={form.control}
+                  name="scope"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Scope</FormLabel>
+                      <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <FormControl>
+                          <SelectTrigger className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="device">Device (RN SDK check-ins)</SelectItem>
+                          <SelectItem value="ci">CI/CD (a pipeline&apos;s `beacon deploy`)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p className="text-muted-foreground text-xs">
+                        {field.value === "ci"
+                          ? "Can only create releases on a channel you point it at — can't list apps/channels, approve, reject, promote, or adjust rollout."
+                          : "Used by the RN SDK to check for updates and report install status."}
+                      </p>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
                 <DialogFooter className="mt-2">
                   <Button type="submit" disabled={isSubmitting}>
                     {isSubmitting && <Loader2 className="animate-spin" />}
@@ -164,6 +198,7 @@ export default function ApiKeysSettingsPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
+                  <TableHead>Scope</TableHead>
                   <TableHead>Prefix</TableHead>
                   <TableHead>Created</TableHead>
                   <TableHead>Last used</TableHead>
@@ -173,7 +208,7 @@ export default function ApiKeysSettingsPage() {
               <TableBody>
                 {keys.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-muted-foreground h-32 text-center">
+                    <TableCell colSpan={6} className="text-muted-foreground h-32 text-center">
                       <div className="flex flex-col items-center gap-2">
                         <KeyRound className="size-6 opacity-50" />
                         No API keys yet.
@@ -184,6 +219,13 @@ export default function ApiKeysSettingsPage() {
                 {keys.map((key) => (
                   <TableRow key={key.id}>
                     <TableCell className="font-medium">{key.name}</TableCell>
+                    <TableCell>
+                      {key.scope === "ci" ? (
+                        <Badge variant="outline">CI/CD</Badge>
+                      ) : (
+                        <Badge variant="secondary">Device</Badge>
+                      )}
+                    </TableCell>
                     <TableCell className="font-mono text-xs">{key.keyPrefix}…</TableCell>
                     <TableCell className="text-muted-foreground text-sm">{formatDateTime(key.createdAt)}</TableCell>
                     <TableCell className="text-muted-foreground text-sm">
@@ -225,6 +267,14 @@ export default function ApiKeysSettingsPage() {
               {copied ? <Check className="text-success" /> : <Copy />}
             </Button>
           </div>
+          {revealedKey?.scope === "ci" && (
+            <p className="text-muted-foreground text-xs">
+              Store this as a pipeline secret (e.g. <code className="font-mono">BEACON_API_TOKEN</code>) — see{" "}
+              <code className="font-mono">examples/ci-cd</code> for a real GitHub Actions workflow. A CI key can&apos;t
+              list apps/channels by slug, so <code className="font-mono">beacon deploy</code> needs{" "}
+              <code className="font-mono">--channel-id &lt;uuid&gt;</code> instead.
+            </p>
+          )}
           <DialogFooter>
             <Button onClick={() => setRevealedKey(null)}>Done</Button>
           </DialogFooter>

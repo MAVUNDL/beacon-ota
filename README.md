@@ -487,6 +487,27 @@ names) to keep working without replaying `ALTER TABLE` statements that would now
 already-existing columns — confirmed by re-running `pnpm db:migrate` against it afterward with
 zero errors.
 
+A same-day follow-up gave Phase 3 dashboard parity — before this, a CI key could only be created
+via the CLI, and a CI-deployed release showed the same blank `—` author as any other null-author
+case (a crash-triggered auto-rollback, say). Settings → API keys now has a real Scope selector
+(Device / CI-CD) with scope-specific guidance in both the create dialog and the one-time key-reveal
+dialog, plus a Scope column in the table; the release table and detail page now render
+`CI · <key name>` instead of a bare dash for any release a CI key created, via a new `ciKeyName`
+column added directly to `releases` (its own small migration, generated and verified on all three
+dialects the same way as everything else this phase). While live-verifying that column actually
+reached the client, a second, unrelated pre-existing bug was found and fixed in the same pass: the
+release detail page's self-approval guard (disabling Approve/Reject for a release's own creator)
+compared against `release.createdByUserId`, a field the server's `attachAuthorName(s)` helper had
+always stripped from the response — so the dashboard's guard was silently dead code the whole time
+(never a security hole; the server's own approve/reject routes independently re-check the real
+database row). Fixed by computing a boolean `authorIsSelf` server-side, before `createdByUserId`
+is stripped, and typing it out of the client-facing `Release` shape entirely rather than leaving a
+field that's always `undefined` at runtime. **Verified live**: created a real CI key from the
+dashboard (not just the CLI), deployed a real release with it, and watched the release table and
+detail page both render the `CI · <key name>` badge correctly; confirmed a normal human-created
+release still renders its author name unaffected. Re-ran the full 41-test suite against fresh
+Postgres, MySQL, and SQLite once more with the new column in place.
+
 ## Honest limitations
 
 - **iOS has not been run live** — its native module is build-verified via
