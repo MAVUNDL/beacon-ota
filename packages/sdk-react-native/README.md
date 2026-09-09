@@ -262,6 +262,37 @@ real, distinct bug:
   wired up (see below) — the build succeeds because nothing in this CI check exercises
   `applyDiffPatch`'s code path, only that everything compiles and links.
 
+**Update — a real physical Android device, not an emulator.** Every Android pass above used an
+emulator; this one used a real phone (Samsung Galaxy A14, `SM-A145F`, Android 15) connected over
+USB, and — unlike the earlier from-scratch smoke-test scaffolds — actually ran `examples/
+react-native-app`'s own real files (`index.js`, `App.tsx`, `src/`), linked against this package
+straight from the monorepo rather than a published copy. Getting there hit real, previously-
+unencountered environment friction, all fixed at the root cause (full narrative in the root
+README's "Verified live, the genuine end-to-end product, on that real device" section):
+- A 100%-reproducible Gradle failure specific to this session's Windows/Git-Bash shell (`Could not
+  move temporary workspace ... to immutable location`), fixed with `--no-watch-fs`.
+- Metro couldn't resolve the linked workspace packages at all: `npm install <local path>` creates a
+  Windows *Junction*, which needs `resolver.unstable_enableSymlinks`; pnpm doesn't hoist
+  transitives the way Metro's hierarchical lookup expects, needing an `extraNodeModules` fallback
+  to the consumer app's own `node_modules`; and (the exact same NodeNext `.js`-extension issue
+  already documented above, independently rediscovered here) needing the same `resolveRequest`
+  retry shown in that bullet.
+- The local-fs storage provider's public base URL was still set to the Android *emulator's*
+  special `10.0.2.2` host alias from earlier emulator-only testing — meaningless to a real device,
+  which timed out reaching it. Fixed by switching to plain `localhost` paired with `adb reverse
+  tcp:4000 tcp:4000`, which works for a real device or an emulator alike, unlike the emulator-only
+  magic alias.
+
+With all of that fixed: deployed a real Ed25519-signed release via the CLI, tapped "Check for
+update" in the real running app, watched a real download progress bar and real on-device
+"Verifying signature and applying…" (genuine `src/ed25519.ts` verification against the real public
+key), and confirmed success two independent ways — the server's `deploymentEvents` recorded the
+complete real lifecycle (`check` → `download_start` → `download_complete` → `apply_success`, zero
+failures), and the device's own persisted native state (`getCurrentBundleLabel()`, read from disk,
+independent of anything Metro serves) correctly advanced to the new release's label. The same
+device also ran `<BeaconQaSwitcherModal>` for the first time anywhere outside a typechecker — see
+this file's own "QA version-switcher modal" section below for that half of the story.
+
 **Still NOT built or run**:
 - **iOS** still leaves the reload/restart step for `installMode: "immediate"`/`"on_next_resume"` as
   an explicit `TODO(project-specific)` — Android's is now real (see "Update" above), but the same
@@ -277,10 +308,12 @@ real, distinct bug:
   a real Mac + simulator/device, which wasn't available for this pass either.
 - iOS's Brotli pod dependency is still commented out in the podspec (see "Native Brotli
   dependency" below) — `applyDiffPatch` will throw at runtime on iOS until that's wired up.
-- `examples/react-native-app` has not been scaffolded into a real RN project or run on a
-  device/simulator — see that directory's own README honesty note. (*Separate*, throwaway
-  scaffolds were used for the Android/iOS verification above; neither was this example app, and
-  neither was kept in the repo — the iOS one is recreated fresh by CI on every run.)
+- ~~`examples/react-native-app` has not been scaffolded into a real RN project or run on a
+  device/simulator~~ — **update**: it now has, on a real physical Android device, in the pass
+  described below (the earlier Android/iOS verification above used separate, throwaway
+  smoke-test scaffolds instead, kept out of the repo — the iOS one is recreated fresh by CI on
+  every run). iOS's own equivalent is still unrun, for the same "needs a real Mac" reason as
+  everywhere else in this list.
 
 ## Install
 
@@ -982,11 +1015,17 @@ passing (44 tests total, up from 41) against fresh Postgres, a real MySQL 8 cont
 SQLite database — no new migrations needed for any of it, since `qa_test_sessions` and
 `rollout_rules` already existed and just needed to be wired together.
 
-**Honest limitation**: like `BeaconUpdaterProvider` above, `BeaconQaSwitcherModal` is built against
-`BeaconUpdater`'s real, already-verified `downloadUpdate`/`applyUpdate` methods and typechecks
-against this package's real `react-native` devDependency, but the modal's own UI and state machine
-have not been exercised inside a real linked app or on a real device in this environment — only the
-server-side mechanism it depends on has been live-verified, per the paragraph above.
+**Update — this has now ALSO been run live on a real physical Android device** (Samsung Galaxy A14,
+`SM-A145F`, Android 15), not just typechecked — the first execution of this specific component
+anywhere outside a typechecker. See the root README's "Verified live, the genuine end-to-end
+product, on that real device" section for the full narrative (real device build/link environment
+issues found and fixed along the way, none of them specific to this modal's own code). The short
+version: a real operator-created invitation appeared correctly in the modal's list (`#2 ·
+production`, real description, "Pending" status), and tapping "Report result" → "Looks good"
+recorded real feedback (`status: "passed"`) on the exact row the dashboard's Test Lab tab reads —
+confirmed by querying the API directly afterward. The "preview this build" download+verify+apply
+path reuses `downloadUpdate`/`applyUpdate` unchanged, so it inherits that same real-device
+verification directly rather than needing a separate proof.
 
 ## Per-app team members
 

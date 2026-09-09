@@ -533,10 +533,58 @@ path is additive, not a change to the main one; feedback was refused for a devic
 different tester and accepted for the real one, and showed up immediately in the dashboard's Test
 Lab tab as the same row, not a shadow copy. Three new integration tests, 44 total (up from 41),
 re-verified passing on fresh Postgres, MySQL, and SQLite — no new migrations needed anywhere, since
-the tables this reused already existed. Honestly scoped: the modal's own UI/state machine is
-typechecked but, like the rest of this SDK's provider/hook layer, not exercised on a real device in
-this environment — only the server-side mechanism it depends on has been live-verified. Full
-narrative in `packages/sdk-react-native/README.md`'s "QA version-switcher modal" section.
+the tables this reused already existed. Full narrative in `packages/sdk-react-native/README.md`'s
+"QA version-switcher modal" section — including a follow-up pass, immediately below, that took the
+"not exercised on a real device" caveat this paragraph originally carried and actually closed it.
+
+A same-day follow-up did exactly that: built and ran the SDK on a **real physical Android phone**
+(Samsung Galaxy A14, `SM-A145F`, Android 15) over USB, not an emulator — the first genuinely new
+device this project has tested against since the emulator-only Android passes earlier in this
+README. Getting there surfaced two real, previously-unencountered environment issues, both now
+fixed at the root cause rather than worked around per-machine:
+
+1. **Gradle's dependency-accessors cache deterministically failed to build on Windows** the moment
+   this session's own dev shell (Git Bash) launched `gradlew`, with `Could not move temporary
+   workspace ... to immutable location` on every single attempt — not a flaky race, a 100%
+   reproducible failure, and one that survived clearing every cache directory and killing every
+   stray Gradle daemon in between retries. Fixed by disabling Gradle's virtual filesystem watcher
+   (`--no-watch-fs`) — consistent with the watcher holding a file handle open on the just-created
+   temp directory for just long enough to make Windows' atomic rename fail, something POSIX
+   filesystems tolerate but NTFS doesn't. A real Windows-specific gotcha worth knowing about for
+   anyone building this SDK's Android module from a Windows machine.
+2. **Metro couldn't resolve the workspace packages at all once linked into a real consumer app** —
+   three compounding issues, each hit and fixed in turn: `npm install <local path>` creates a
+   Windows *Junction* for a local dependency, which Metro doesn't follow without
+   `resolver.unstable_enableSymlinks`; pnpm (this monorepo's package manager) doesn't hoist
+   transitive dependencies the flat way Metro's hierarchical lookup expects, needing an
+   `extraNodeModules` fallback to the consuming app's own `node_modules`; and `@beacon/shared`'s
+   TypeScript source uses NodeNext-style explicit `.js` import specifiers (`export * from
+   "./types.js"`) that Metro resolves literally instead of mapping to the real `.ts` file, needing a
+   custom `resolveRequest` retry. None of this is Beacon-specific — it's the standard friction of
+   linking a pnpm-workspace TypeScript package into a plain Metro app — but it had never actually
+   been hit before because every prior native pass used a from-scratch scaffold with the SDK linked
+   the same way, on the same machine, in the same session, so the cache was always already warm.
+
+**Verified live, the genuine end-to-end product, on that real device**: deployed a real Ed25519-
+signed release via the CLI, tapped "Check for update" in a real running debug build, watched a real
+download progress bar, watched real on-device "Verifying signature and applying…" (the actual
+Ed25519 verification from `src/ed25519.ts` running against the real public key), and confirmed
+success two independent ways — the server's own `deploymentEvents` recorded the full real lifecycle
+(`check` → `download_start` → `download_complete` → `apply_success`, zero failures) and the
+*device's own persisted native state* (`getCurrentBundleLabel()`, read from disk, independent of
+anything Metro serves) correctly advanced to the new release's label. Also caught and fixed one
+more real, environment-specific bug along the way: the local-fs storage provider's public base URL
+was still set to `10.0.2.2` (the Android *emulator's* special host-loopback alias) from an earlier
+session's emulator-only testing — meaningless to a real device, which timed out trying to reach it.
+Fixed by switching to plain `localhost` paired with `adb reverse tcp:4000 tcp:4000`, which (unlike
+the emulator-only magic alias) works identically for a real device or an emulator.
+
+The same real device also ran `<BeaconQaSwitcherModal>` — this pass's first-ever execution of that
+component anywhere outside a typechecker, closing the honest gap the paragraph above used to carry.
+An operator-created QA invitation appeared correctly in the real modal's list (`#2 · production`,
+real description, "Pending" status); "Report result" → "Looks good" submitted real feedback that
+landed in the database as `status: "passed"` on the exact same row the dashboard's Test Lab tab
+reads — confirmed by querying the API directly afterward, not assumed from the UI alone.
 
 ## Honest limitations
 

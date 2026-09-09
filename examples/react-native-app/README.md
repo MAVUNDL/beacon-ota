@@ -53,11 +53,17 @@ folders) — it's the JS-side files you drop into one.
   bar.
 - `BeaconUpdater.applyUpdate(downloaded, { installMode: "immediate" })` — the "Apply update"
   button on the same screen.
+- `<BeaconQaSwitcherModal>` — the "QA preview builds" button on `HomeScreen.tsx`, opening the
+  in-app QA version-switcher (list invitations, preview a build, report pass/fail).
 
 ## Honesty note
 
-This example has not been run against a real scaffolded RN project or a real Beacon server in
-this sandbox (no Xcode/Gradle/device available here) — it is written to the SDK's actual public
-API (verified via `tsc --noEmit` at the monorepo root, see
-`packages/sdk-react-native/README.md`), but treat the on-device behavior as unverified until you
-run it yourself.
+**Update**: this example has now been run for real — scaffolded into a real bare RN 0.76 project,
+linked against this monorepo's actual `@beacon/sdk-react-native`/`@beacon/shared` packages, and
+installed on a real physical Android device (Samsung Galaxy A14, Android 15) over USB. `Check for
+update`, the real download/verify/apply cycle, and `QA preview builds` were all exercised live
+against a real running Beacon server — see the root README's "Verified live, the genuine
+end-to-end product, on that real device" section and `packages/sdk-react-native/README.md`'s
+"What's verified" section for the full narrative, including the real Windows/Gradle/Metro
+environment issues found and fixed along the way. iOS is unchanged from before: no Mac was
+available in this pass either, so it remains build-verified only (see the SDK README).
