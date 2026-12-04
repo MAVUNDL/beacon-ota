@@ -14,7 +14,7 @@ gradual rollouts, signed bundles, and crash-aware automatic rollback — from in
 ![React Native](https://img.shields.io/badge/React%20Native-SDK-61DAFB?logo=react&logoColor=black)
 
 [Features](#-features) · [Architecture](#-architecture) · [Quickstart](#-quickstart) ·
-[SDK](#-react-native-sdk) · [CLI](#-cli) · [CI/CD](#-cicd) · [Configuration](#%EF%B8%8F-configuration) ·
+[SDK](#-react-native-sdk) · [CLI](#%EF%B8%8F-cli) · [CI/CD](#-cicd) · [Configuration](#%EF%B8%8F-configuration) ·
 [Status](#-project-status)
 
 </div>
