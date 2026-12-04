@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="470" viewBox="0 0 1200 470" role="img" aria-label="How a release moves through Beacon: deploy, store, check for update, download a signed diff, apply">
+  <title>How a release moves through Beacon</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070b18"/>
+      <stop offset=".6" stop-color="#0f1733"/>
+      <stop offset="1" stop-color="#1a1040"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="edgeHot" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#f472b6"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" x2="1">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#7c3aed" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#7c3aed" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity=".04"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1200" height="470" rx="18"/></clipPath>
+
+    <path id="pDeploy"  d="M290 240 H470"/>
+    <path id="pStore"   d="M600 175 V118"/>
+    <path id="pRecord"  d="M600 305 V362"/>
+    <path id="pCheck"   d="M920 262 H730"/>
+    <path id="pServe"   d="M730 218 H920"/>
+  </defs>
+
+  <style>
+    text   { font-family: 'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; }
+    .mono  { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .h     { font-size: 18px; font-weight: 700; fill: #e2e8f0; }
+    .s     { font-size: 13px; fill: #94a3b8; }
+    .lbl   { font-size: 12.5px; fill: #cbd5e1; }
+    .step  { font-size: 11px; font-weight: 700; fill: #0b1226; }
+    .card  { fill: #0b1226; stroke: url(#edge); stroke-width: 1.5; }
+    .wire  { fill: none; stroke: #94a3b8; stroke-opacity: .3; stroke-width: 1.5; stroke-dasharray: 4 6;
+             animation: flow 1.1s linear infinite; }
+    @keyframes flow { to { stroke-dashoffset: -20; } }
+    .chip  { fill: #131c3a; stroke: #334155; }
+    .pulse { transform-origin: 600px 240px; animation: pulse 6s ease-in-out infinite; opacity: 0; }
+    @keyframes pulse {
+      0%, 14%  { opacity: 0; }  18% { opacity: 1; } 30% { opacity: 0; }
+      48%      { opacity: 0; }  52% { opacity: 1; } 64%, 100% { opacity: 0; }
+    }
+  </style>
+
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="470" fill="url(#bg)"/>
+    <rect width="1200" height="470" fill="url(#grid)"/>
+    <ellipse cx="600" cy="240" rx="330" ry="200" fill="url(#glow)"/>
+
+    <!-- wires -->
+    <use href="#pDeploy" class="wire"/>
+    <use href="#pStore"  class="wire"/>
+    <use href="#pRecord" class="wire"/>
+    <use href="#pCheck"  class="wire"/>
+    <use href="#pServe"  class="wire"/>
+
+    <!-- edge labels -->
+    <g>
+      <circle cx="306" cy="214" r="10" fill="#22d3ee"/><text class="step" x="306" y="218" text-anchor="middle">1</text>
+      <text class="lbl" x="322" y="219">deploy bundle</text>
+
+      <circle cx="622" cy="146" r="10" fill="#22d3ee"/><text class="step" x="622" y="150" text-anchor="middle">2</text>
+      <text class="lbl" x="638" y="151">store bundle + diff</text>
+      <text class="lbl" x="638" y="337">record signed release</text>
+
+      <circle cx="746" cy="286" r="10" fill="#a78bfa"/><text class="step" x="746" y="290" text-anchor="middle">3</text>
+      <text class="lbl mono" x="762" y="291">check-for-update</text>
+
+      <circle cx="746" cy="194" r="10" fill="#f472b6"/><text class="step" x="746" y="198" text-anchor="middle">4</text>
+      <text class="lbl" x="762" y="199">signed diff</text>
+    </g>
+
+    <!-- node: CLI / CI -->
+    <g transform="translate(60 180)">
+      <rect class="card" width="230" height="120" rx="14"/>
+      <text class="h" x="22" y="38">CLI · CI/CD</text>
+      <text class="s" x="22" y="60">engineers or pipelines</text>
+      <rect class="chip" x="22" y="76" width="186" height="28" rx="7"/>
+      <text class="mono" x="34" y="95" font-size="13" fill="#67e8f9">$ beacon deploy</text>
+    </g>
+
+    <!-- node: storage -->
+    <g transform="translate(480 28)">
+      <rect class="card" width="240" height="90" rx="14"/>
+      <text class="h" x="22" y="38">Storage</text>
+      <text class="s" x="22" y="62">local-fs · S3 · R2 · MinIO</text>
+    </g>
+
+    <!-- node: database -->
+    <g transform="translate(480 362)">
+      <rect class="card" width="240" height="90" rx="14"/>
+      <text class="h" x="22" y="38">Database</text>
+      <text class="s" x="22" y="62">Postgres · MySQL · SQLite</text>
+    </g>
+
+    <!-- node: server -->
+    <rect class="pulse" x="466" y="161" width="268" height="158" rx="20" fill="none" stroke="#f472b6" stroke-width="2"/>
+    <g transform="translate(470 175)">
+      <rect class="card" width="260" height="130" rx="16" style="stroke: url(#edgeHot); stroke-width: 2"/>
+      <text class="h" x="22" y="38" font-size="20">Beacon Server</text>
+      <text class="s" x="22" y="60">Hono API · dashboard + device APIs</text>
+      <rect class="chip" x="22" y="78"  width="104" height="26" rx="13"/>
+      <text class="mono" x="74" y="95" font-size="12" fill="#cbd5e1" text-anchor="middle">diff · sign</text>
+      <rect class="chip" x="134" y="78" width="104" height="26" rx="13"/>
+      <text class="mono" x="186" y="95" font-size="12" fill="#cbd5e1" text-anchor="middle">gate · roll</text>
+    </g>
+
+    <!-- node: devices -->
+    <g transform="translate(920 150)">
+      <rect class="card" width="230" height="180" rx="14"/>
+      <text class="h" x="22" y="36">Your app</text>
+      <text class="s" x="22" y="57">Beacon React Native SDK</text>
+
+      <g transform="translate(30 74)">
+        <rect width="62" height="88" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+        <rect x="9" y="66" width="44" height="5" rx="2.5" fill="#1e293b"/>
+        <rect x="9" y="66" width="0" height="5" rx="2.5" fill="url(#bar)">
+          <animate attributeName="width" values="0;0;44;44;0" keyTimes="0;.66;.84;.98;1" dur="6s" repeatCount="indefinite"/>
+        </rect>
+        <path d="M20 36 l6 6 l11 -12" fill="none" stroke="#34d399" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="0">
+          <animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;.84;.87;.97;1" dur="6s" repeatCount="indefinite"/>
+        </path>
+      </g>
+      <g transform="translate(116 74)">
+        <rect width="62" height="88" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+        <rect x="9" y="66" width="44" height="5" rx="2.5" fill="#1e293b"/>
+        <rect x="9" y="66" width="0" height="5" rx="2.5" fill="url(#bar)">
+          <animate attributeName="width" values="0;0;44;44;0" keyTimes="0;.7;.88;.98;1" dur="6s" repeatCount="indefinite"/>
+        </rect>
+        <path d="M20 36 l6 6 l11 -12" fill="none" stroke="#34d399" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="0">
+          <animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;.88;.91;.97;1" dur="6s" repeatCount="indefinite"/>
+        </path>
+      </g>
+    </g>
+
+    <!-- packets: one 6s timeline -->
+    <g>
+      <circle r="6" fill="#22d3ee">
+        <animateMotion dur="6s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;.15;1" calcMode="linear"><mpath href="#pDeploy"/></animateMotion>
+        <animate attributeName="opacity" values="1;1;0;0" keyTimes="0;.15;.151;1" dur="6s" repeatCount="indefinite"/>
+      </circle>
+      <circle r="5" fill="#22d3ee" opacity="0">
+        <animateMotion dur="6s" repeatCount="indefinite" keyPoints="0;0;1;1" keyTimes="0;.18;.3;1" calcMode="linear"><mpath href="#pStore"/></animateMotion>
+        <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;.179;.18;.3;.301;1" dur="6s" repeatCount="indefinite"/>
+      </circle>
+      <circle r="5" fill="#22d3ee" opacity="0">
+        <animateMotion dur="6s" repeatCount="indefinite" keyPoints="0;0;1;1" keyTimes="0;.18;.3;1" calcMode="linear"><mpath href="#pRecord"/></animateMotion>
+        <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;.179;.18;.3;.301;1" dur="6s" repeatCount="indefinite"/>
+      </circle>
+      <circle r="5" fill="#a78bfa" opacity="0">
+        <animateMotion dur="6s" repeatCount="indefinite" keyPoints="0;0;1;1" keyTimes="0;.35;.48;1" calcMode="linear"><mpath href="#pCheck"/></animateMotion>
+        <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;.349;.35;.48;.481;1" dur="6s" repeatCount="indefinite"/>
+      </circle>
+      <g opacity="0">
+        <animateMotion dur="6s" repeatCount="indefinite" keyPoints="0;0;1;1" keyTimes="0;.52;.66;1" calcMode="linear"><mpath href="#pServe"/></animateMotion>
+        <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;.519;.52;.66;.661;1" dur="6s" repeatCount="indefinite"/>
+        <rect x="-22" y="-10" width="44" height="20" rx="10" fill="#f472b6"/>
+        <text x="0" y="4" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#0b1226">489 B</text>
+      </g>
+    </g>
+  </g>
+</svg>
