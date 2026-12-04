@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="140" viewBox="0 0 1200 140" role="img" aria-label="Ship fast. Roll back faster.">
+  <title>Ship fast. Roll back faster.</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070b18"/>
+      <stop offset="1" stop-color="#1a1040"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" x2="1">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset=".5" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#f472b6"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1200" height="140" rx="18"/></clipPath>
+  </defs>
+  <style>
+    text { font-family: 'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; }
+  </style>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="140" fill="url(#bg)"/>
+    <g opacity=".35">
+      <path fill="none" stroke="url(#wave)" stroke-width="2"
+            d="M0 100 C150 70 300 130 450 100 S750 70 900 100 S1200 130 1350 100 S1650 70 1800 100 S2100 130 2400 100">
+        <animateTransform attributeName="transform" type="translate" values="0 0;-900 0" dur="14s" repeatCount="indefinite"/>
+      </path>
+      <path fill="none" stroke="url(#wave)" stroke-width="1.5" opacity=".6"
+            d="M0 112 C150 132 300 92 450 112 S750 132 900 112 S1200 92 1350 112 S1650 132 1800 112 S2100 92 2400 112">
+        <animateTransform attributeName="transform" type="translate" values="-900 0;0 0" dur="18s" repeatCount="indefinite"/>
+      </path>
+    </g>
+    <text x="600" y="62" text-anchor="middle" font-size="28" font-weight="700" fill="#e2e8f0">Ship fast. Roll back faster.</text>
+    <text x="600" y="90" text-anchor="middle" font-size="15" fill="#94a3b8">Beacon · self-hosted OTA updates for React Native · MIT licensed</text>
+  </g>
+</svg>
